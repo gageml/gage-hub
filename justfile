@@ -13,6 +13,23 @@ run *args:
     @cargo build --quiet --locked --workspace
     @target/debug/gage "$@"
 
+# The program is built again only when its source is newer than it, so
+# that a commit does not wait for cargo.
+#
+
+# Check code before commits
+hygiene *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{ justfile_directory() }}"
+    scan=target/release/gage-hygiene
+    newer=$(find gage-hygiene Cargo.toml Cargo.lock -newer "$scan" -print -quit 2>&1 || true)
+    if [ ! -x "$scan" ] || [ -n "$newer" ]; then
+        cargo build --quiet --locked --release -p gage-hygiene
+        touch "$scan"
+    fi
+    exec "$scan" "$@"
+
 # Tags current main as v<version> and pushes the tag, which starts
 # release.yml: it builds every platform and publishes the release when
 # every build succeeds. The version must be the one in Cargo.toml of

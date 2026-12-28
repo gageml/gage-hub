@@ -1,0 +1,4 @@
+#!/bin/sh
+# Refuses a merge of what must not be published. To use the hooks of this
+# folder in a clone: git config core.hooksPath .githooks
+exec just hygiene --staged

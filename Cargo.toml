@@ -1,10 +1,20 @@
 [workspace]
-members = ["gage-cli"]
+members = ["gage-cli", "gage-hygiene"]
 resolver = "3"
 
 [workspace.package]
 version = "0.6.0"
 edition = "2024"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+
+[workspace.lints.clippy]
+let_underscore_must_use = "warn"
+map_err_ignore = "warn"
+unused_result_ok = "warn"
+indexing_slicing = "warn"
 
 # The distributed binary.
 [profile.release]
