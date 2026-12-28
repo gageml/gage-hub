@@ -19,7 +19,7 @@ run *args:
 
 # Serve the docs, and update them on each change
 docs port="3003":
-    cd docs && pnpm install --frozen-lockfile && pnpm dev --port {{ port }} --host 127.0.0.1
+    pnpm install --frozen-lockfile && pnpm dev --port {{ port }} --host 127.0.0.1
 
 # The program is built again only when its source is newer than it, so
 # that a commit does not wait for cargo.
