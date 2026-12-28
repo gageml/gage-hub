@@ -1,8 +1,12 @@
 //! The hub: where the sessions of a user's computers are kept and queried.
 //!
 //! A hub is for one user, and runs on a computer of their own. It answers
-//! over HTTP at an address of its computer. So far it only says that it is
-//! there: `/v1/status` is what `gage hub status` asks.
+//! over HTTP at an address of its computer: `/v1/sessions` is what a
+//! connector sends sessions to, and `/v1/status` is what `gage hub status`
+//! asks.
+//!
+//! Nothing proves who sends a request yet. A hub listens for its own
+//! computer alone, so who sends one is a program of that computer.
 //!
 //! What a hub keeps is under one directory, its root, by what becomes of
 //! it:
@@ -15,17 +19,21 @@
 //! run/       what is so only while the hub runs
 //! ```
 //!
-//! Only `config` is used so far.
+//! Only `config` and `data` are used so far.
 
 use std::fs;
 use std::io;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use axum::routing::get;
 use axum::{Json, Router};
+use gage_store::Store;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Runtime;
+use tracing::info;
+use tracing_subscriber::EnvFilter;
 
 /// The port that a hub listens on when it is told none.
 pub const DEFAULT_PORT: u16 = 7433;
@@ -43,6 +51,8 @@ pub struct Status {
     pub version: String,
     /// The root of the hub.
     pub root: PathBuf,
+    /// How many sessions the hub has.
+    pub sessions: usize,
 }
 
 /// Where the hub under `root` keeps the address that it listens on.
@@ -67,9 +77,24 @@ pub fn keep_listen(root: &Path, address: SocketAddr) -> io::Result<()> {
     fs::write(file, serde_json::to_vec(&address)?)
 }
 
+/// What a hub that runs in a terminal logs when `RUST_LOG` does not say:
+/// each session that it receives, and what goes wrong.
+const LOGGED: &str = "info";
+
+/// Write what the hub logs to the terminal: what `RUST_LOG` asks for, or
+/// else [`LOGGED`].
+pub fn log_to_terminal() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(LOGGED));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(io::stderr)
+        .init();
+}
+
 pub struct Hub {
     root: PathBuf,
     version: String,
+    store: Arc<Store>,
 }
 
 impl Hub {
@@ -77,18 +102,30 @@ impl Hub {
     /// is not there. `version` is that of the program that runs it.
     pub fn open(root: &Path, version: &str) -> io::Result<Self> {
         fs::create_dir_all(root)?;
+        let store = Arc::new(Store::open(&root.join("data"))?);
         Ok(Self {
             root: root.to_path_buf(),
             version: version.to_string(),
+            store,
         })
     }
 
     fn router(&self) -> Router {
-        let status = Status {
-            version: self.version.clone(),
-            root: self.root.clone(),
+        let (version, root) = (self.version.clone(), self.root.clone());
+        let store = Arc::clone(&self.store);
+        let status = move || {
+            let sessions = store.sessions(&gage_store::hub_user());
+            Json(Status {
+                version: version.clone(),
+                root: root.clone(),
+                // A hub that cannot read its sessions still says that it runs.
+                sessions: sessions.map_or(0, |sessions| sessions.len()),
+            })
         };
-        Router::new().route("/v1/status", get(move || async move { Json(status) }))
+        let v1 = Router::new()
+            .route("/status", get(move || async move { status() }))
+            .merge(gage_store::service(Arc::clone(&self.store)));
+        Router::new().nest("/v1", v1)
     }
 
     /// Answer at `listener` until the program is interrupted.
@@ -98,6 +135,7 @@ impl Hub {
         let router = self.router();
         Runtime::new()?.block_on(async move {
             let listener = tokio::net::TcpListener::from_std(listener)?;
+            info!(address = %listener.local_addr()?, "listening");
             axum::serve(listener, router)
                 .with_graceful_shutdown(interrupted())
                 .await
@@ -153,8 +191,61 @@ mod tests {
         let expected = Status {
             version: "1.2.3".to_string(),
             root: root.clone(),
+            sessions: 0,
         };
         assert_eq!(said, expected);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_session_that_is_pushed_is_held_as_it_was_sent() {
+        use gage_connector::client::Client;
+        use gage_connector::collect;
+        use gage_connector::config::Config;
+        use gage_connector::push::{Pushed, Site};
+
+        const ID: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+        let dir = tempfile::tempdir().unwrap();
+        let content = "{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n";
+        let project = dir.path().join("claude/projects/-home-ada");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join(format!("{ID}.jsonl")), content).unwrap();
+
+        let root = dir.path().join("hub");
+        let hub = Hub::open(&root, "1.2.3").unwrap();
+        let store = Arc::clone(&hub.store);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        // It serves until the tests end.
+        thread::spawn(move || hub.serve(listener));
+
+        let client = Client::new(&format!("http://{address}"));
+        let site = Site::new(&client, "ada@box", None);
+        assert_eq!(site.held().unwrap(), []);
+        let spec = format!("claude:{}", dir.path().join("claude").display());
+        let source = collect::resolve(&Config::default(), Some(&spec)).unwrap();
+        let session = source.sessions().unwrap().remove(0);
+        let pushed = site.push(&source, &session, &mut None).unwrap();
+        assert!(matches!(pushed, Pushed::Sent(_)), "{pushed:?}");
+
+        let held = site.held().unwrap();
+        let [held] = held.as_slice() else {
+            panic!("{held:?}");
+        };
+        assert_eq!((held.id.as_str(), held.size), (ID, content.len() as u64));
+        assert_eq!(held.attrs.site, "ada@box");
+        assert_eq!(held.attrs.project, "-home-ada");
+        // Sent again, nothing is.
+        let again = site.push(&source, &session, &mut Some(held.clone()));
+        assert!(matches!(again.unwrap(), Pushed::Current));
+
+        // It is under `data`, and reads back as it was written.
+        assert!(root.join("data/sessions/claude").join(ID).is_dir());
+        let user = gage_store::hub_user();
+        let kept = store.session_of(user.id, "claude", ID).unwrap().unwrap();
+        let mut read = String::new();
+        let mut stored = store.content(user.id, &kept).unwrap();
+        io::Read::read_to_string(&mut stored, &mut read).unwrap();
+        assert_eq!(read, content);
     }
 }

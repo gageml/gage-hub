@@ -28,6 +28,8 @@ export default defineConfig({
           items: [
             { text: "gage init", link: "/commands/init" },
             { text: "gage hub", link: "/commands/hub" },
+            { text: "gage session", link: "/commands/session" },
+            { text: "gage source", link: "/commands/source" },
           ],
         },
         {

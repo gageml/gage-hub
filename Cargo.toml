@@ -1,5 +1,5 @@
 [workspace]
-members = ["gage-cli", "gage-hub", "gage-hygiene"]
+members = ["gage-cli", "gage-connector", "gage-hub", "gage-hygiene", "gage-store"]
 resolver = "3"
 
 [workspace.package]
@@ -8,11 +8,17 @@ edition = "2024"
 
 [workspace.dependencies]
 axum = "0.8"
+http-body-util = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = "3"
 tokio = "1"
 toml = "1"
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ureq = { version = "3", features = ["json"] }
+zstd = "0.14"
 
 [workspace.lints.clippy]
 let_underscore_must_use = "warn"
@@ -27,3 +33,7 @@ lto = "thin"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# zstd is C, and slow when built without optimization.
+[profile.dev.package.zstd-sys]
+opt-level = 3

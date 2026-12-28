@@ -13,6 +13,14 @@ run *args:
     @cargo build --quiet --locked --workspace
     @target/debug/gage "$@"
 
+# Build for release
+build-release:
+    cargo build --locked --release -p gage-cli
+
+# Install a release version to ~/.local/bin
+install-bin: build-release
+    install -Dm755 -t "$HOME/.local/bin" target/release/gage
+
 # The docs are the Markdown files in docs, shown with Rspress. A page
 # that is open reloads when its file is saved. Needs Node and pnpm.
 #

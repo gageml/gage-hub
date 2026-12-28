@@ -1,0 +1,420 @@
+//! The Gage store and the service that receives sessions into it.
+//!
+//! [`service`] is an axum router, which is a tower service, that a server
+//! mounts at the path it chooses.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Display;
+use std::io;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, FromRequest, Path as UrlPath, Query, Request, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch, put};
+use axum::{Extension, Json, Router};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
+use tokio::time::timeout;
+use tracing::{debug, error, info, warn};
+
+use crate::encoding::Encoding;
+use crate::sessions::{Attrs, ChangedSessions, Content, Error, Held, Sessions};
+pub use crate::user::{HUB_USER, User};
+
+mod encoding;
+pub mod id;
+pub mod sessions;
+mod user;
+
+/// How much content a client aims to send in one request.
+pub const MAX_CHUNK: usize = 4 * 1024 * 1024;
+
+/// The most content one request may carry. What has a cursor is sent whole,
+/// and one message can be long. It applies to the content both as it is sent
+/// and once decoded.
+pub const MAX_REQUEST: usize = 64 * 1024 * 1024;
+
+/// The most the attributes of a session may carry. Those of all sessions of a
+/// user are in memory at once.
+const MAX_ATTRS: usize = 64 * 1024;
+
+/// The time of the user's last deletion of their data, in UNIX milliseconds,
+/// or 0 when there was none. The list of sessions has it. A client sends the
+/// one it knows of with what it writes, and is refused when there was a later
+/// one, so that it does not send again what the user deleted.
+pub const DELETION: &str = "gage-deletion";
+
+/// The site that a computer names itself as in a request, so that the
+/// server knows which it is before it sent a session and after it was
+/// given another name. The value is a Display String of RFC 9651, which
+/// [`sessions::named_site`] reads.
+pub const SITE: &str = "gage-site";
+
+/// What the site of a request is known by whatever it is called, when the
+/// computer says. A site that comes with a name that its sessions do not
+/// have was given another, and its sessions are then given it.
+pub const SITE_ID: &str = "gage-site-id";
+
+/// The longest id of a site.
+const MAX_SITE_ID: usize = 64;
+
+/// How many requests with content are received at once. Each is in memory as
+/// a whole, and twice while it is decoded. Others wait, and their content is
+/// not read until then.
+const MAX_UPLOADS: usize = 16;
+
+/// How long the content of one request may take to arrive.
+const UPLOAD_TIME: Duration = Duration::from_secs(120);
+
+/// What the user of a hub is called where a name is shown.
+pub const USER_NAME: &str = "local";
+
+/// The one user that a hub is for.
+pub fn hub_user() -> User {
+    User {
+        id: HUB_USER,
+        login: USER_NAME.to_string(),
+    }
+}
+
+/// What the service needs to answer a request.
+#[derive(Debug)]
+pub struct Store {
+    sessions: Sessions,
+    uploads: Arc<Semaphore>,
+    /// How many requests with content were stored since the start.
+    uploaded: AtomicU64,
+    /// What each site was last known to be called, by its user and its
+    /// id, so that the sessions are only looked through when a site comes
+    /// with another name.
+    site_names: Mutex<HashMap<(u64, String), String>>,
+}
+
+impl Store {
+    /// The store whose files are under `root`, which is created when
+    /// missing.
+    pub fn open(root: &Path) -> io::Result<Self> {
+        Ok(Self {
+            sessions: Sessions::new(root)?,
+            uploads: Arc::new(Semaphore::new(MAX_UPLOADS)),
+            uploaded: AtomicU64::new(0),
+            site_names: Mutex::default(),
+        })
+    }
+
+    /// Keep a session whole, in place of what there was of it.
+    pub fn keep(&self, user: &User, id: &str, attrs: &Attrs, content: &[u8]) -> Result<(), Error> {
+        self.sessions.put(user, id, attrs, true, None)?;
+        let name = (attrs.session_type.as_str(), id);
+        self.sessions.append(user, name, 0, None, content, None)?;
+        Ok(())
+    }
+
+    /// Where all the files of the store are.
+    pub fn root(&self) -> &Path {
+        self.sessions.root()
+    }
+
+    /// How many requests with content are being received or stored.
+    pub fn uploads(&self) -> usize {
+        MAX_UPLOADS.saturating_sub(self.uploads.available_permits())
+    }
+
+    /// How many requests with content were stored since the server started.
+    pub fn uploaded(&self) -> u64 {
+        self.uploaded.load(Ordering::Relaxed)
+    }
+
+    /// The sessions held for `user`, from every site.
+    pub fn sessions(&self, user: &User) -> Result<Vec<Held>, Error> {
+        self.sessions.list(user.id)
+    }
+
+    /// The session of a user with this type and id, when there is one.
+    pub fn session_of(
+        &self,
+        user_id: u64,
+        session_type: &str,
+        id: &str,
+    ) -> Result<Option<Held>, Error> {
+        self.sessions.get(user_id, session_type, id)
+    }
+
+    /// A session's content as the client sent it.
+    pub fn content(&self, user_id: u64, session: &Held) -> Result<Content, Error> {
+        self.sessions.content(user_id, session)
+    }
+
+    /// A session's content from its byte `start` on.
+    pub fn content_from(&self, user_id: u64, session: &Held, start: u64) -> Result<Content, Error> {
+        self.sessions.content_from(user_id, session, start)
+    }
+
+    /// The ids of the users whose sessions changed since the last call,
+    /// with which of them did, and on the first call those of all users.
+    pub fn take_changed(&self) -> BTreeMap<u64, ChangedSessions> {
+        self.sessions.take_changed()
+    }
+
+    /// Have [`take_changed`](Self::take_changed) give this user again, with
+    /// `change`. This does not end a [`wait_for_push`](Self::wait_for_push).
+    pub fn mark_changed(&self, user_id: u64, change: ChangedSessions) {
+        self.sessions.mark_changed(user_id, change);
+    }
+
+    /// Wait until a client has sent something since the last
+    /// [`take_changed`](Self::take_changed), but no longer than `limit`.
+    /// Returns whether one has.
+    pub fn wait_for_push(&self, limit: Duration) -> bool {
+        self.sessions.wait_for_push(limit)
+    }
+
+    /// Join the pieces of a session's content when there are many.
+    pub fn merge(&self, user_id: u64, session: &Held) -> Result<(), Error> {
+        self.sessions.merge(user_id, session)
+    }
+
+    /// Have the sessions of the site with the id `site_id` say that it is
+    /// called `name`, when the site comes with another name than it was
+    /// last known by. A request is served whether or not this is done.
+    fn name_site(&self, user: &User, site_id: &str, name: &str) {
+        let key = (user.id, site_id.to_string());
+        {
+            let names = self.site_names.lock();
+            let names = names.unwrap_or_else(PoisonError::into_inner);
+            if names.get(&key).map(String::as_str) == Some(name) {
+                return;
+            }
+        }
+        match self.sessions.name_site(user.id, site_id, name) {
+            Ok(renamed) => {
+                if renamed > 0 {
+                    info!(
+                        user = user.login,
+                        site = name,
+                        renamed,
+                        "a site has another name"
+                    );
+                }
+                let names = self.site_names.lock();
+                let mut names = names.unwrap_or_else(PoisonError::into_inner);
+                names.insert(key, name.to_string());
+            }
+            Err(e) => warn!(
+                user = user.login,
+                "the sessions of a site were not renamed: {e:?}"
+            ),
+        }
+    }
+}
+
+/// The service that receives requests from a client.
+pub fn service(store: Arc<Store>) -> Router {
+    Router::new()
+        .route("/sessions", get(list_sessions))
+        .route(
+            "/sessions/{session_type}/{id}",
+            put(put_session).layer(DefaultBodyLimit::max(MAX_ATTRS)),
+        )
+        .route(
+            "/sessions/{session_type}/{id}/content",
+            patch(append_content).layer(DefaultBodyLimit::max(MAX_REQUEST)),
+        )
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&store),
+            of_hub_user,
+        ))
+        .with_state(store)
+}
+
+/// Take a request as one of the user of the hub, and leave the user in the
+/// request's extensions.
+///
+/// Nothing proves who sends a request yet. A hub listens for its own
+/// computer alone, so who sends one is a program of that computer.
+async fn of_hub_user(
+    State(store): State<Arc<Store>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let user = hub_user();
+    let headers = request.headers();
+    let told = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let site = told(SITE).and_then(sessions::named_site);
+    let site_id = told(SITE_ID).filter(|id| !id.is_empty() && id.len() <= MAX_SITE_ID);
+    if let (Some(id), Some(name)) = (site_id, &site) {
+        store.name_site(&user, id, name);
+    }
+    request.extensions_mut().insert(user);
+    next.run(request).await
+}
+
+/// How a session's attributes are to be taken.
+#[derive(Serialize, Deserialize)]
+pub struct PutSession {
+    /// Drop the content held before, for a session that was rewritten.
+    #[serde(default)]
+    pub restart: bool,
+}
+
+/// Where in a session's content a request's body goes.
+#[derive(Serialize, Deserialize)]
+pub struct AppendContent {
+    pub offset: u64,
+    /// What the session's cursor is once the server has this content.
+    pub cursor: Option<String>,
+}
+
+/// How much of a session's content the server has.
+#[derive(Serialize, Deserialize)]
+pub struct Size {
+    pub size: u64,
+}
+
+async fn list_sessions(
+    State(store): State<Arc<Store>>,
+    Extension(user): Extension<User>,
+) -> Result<impl IntoResponse, Response> {
+    let (deletion, held) = blocking(move || {
+        // Read first. A deletion that comes in between is then one that the
+        // client does not know of.
+        let deletion = store.sessions.last_deletion(user.id)?;
+        Ok((deletion, store.sessions(&user)?))
+    })
+    .await?;
+    let deletion = [(DELETION, deletion.to_string())];
+    Ok((encoding::ACCEPTED, deletion, Json(held)))
+}
+
+/// The last deletion that the client says it knows of.
+fn known_deletion(headers: &HeaderMap) -> Result<Option<u64>, Response> {
+    let Some(value) = headers.get(DELETION) else {
+        return Ok(None);
+    };
+    let time = value.to_str().ok().and_then(|text| text.parse().ok());
+    time.map(Some).ok_or_else(|| {
+        let reason = "the time of the last deletion is not a number";
+        warn!(reason, "invalid request");
+        (StatusCode::BAD_REQUEST, reason).into_response()
+    })
+}
+
+async fn put_session(
+    State(store): State<Arc<Store>>,
+    UrlPath((session_type, id)): UrlPath<(String, String)>,
+    Query(query): Query<PutSession>,
+    Extension(user): Extension<User>,
+    headers: HeaderMap,
+    Json(attrs): Json<Attrs>,
+) -> Result<StatusCode, Response> {
+    let deletion = known_deletion(&headers)?;
+    if session_type != attrs.session_type {
+        let reason = "the address and the attributes name different session types";
+        return Err((StatusCode::BAD_REQUEST, reason).into_response());
+    }
+    blocking(move || {
+        store
+            .sessions
+            .put(&user, &id, &attrs, query.restart, deletion)?;
+        info!(
+            site = attrs.site,
+            id,
+            size = attrs.native_size,
+            restart = query.restart,
+            "receiving session"
+        );
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
+async fn append_content(
+    State(store): State<Arc<Store>>,
+    UrlPath((session_type, id)): UrlPath<(String, String)>,
+    Query(query): Query<AppendContent>,
+    Extension(user): Extension<User>,
+    request: Request,
+) -> Result<Json<Size>, Response> {
+    let Some(encoding) = Encoding::of(request.headers()) else {
+        warn!(id, "content has an unknown encoding");
+        return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, encoding::ACCEPTED).into_response());
+    };
+    let deletion = known_deletion(request.headers())?;
+    let upload = Arc::clone(&store.uploads)
+        .acquire_owned()
+        .await
+        .map_err(|e| {
+            failed(StatusCode::INTERNAL_SERVER_ERROR, "receiving content", e).into_response()
+        })?;
+    let body = timeout(UPLOAD_TIME, Bytes::from_request(request, &()))
+        .await
+        .map_err(|_elapsed| {
+            warn!(id, "content took too long to arrive");
+            StatusCode::REQUEST_TIMEOUT.into_response()
+        })?
+        .map_err(IntoResponse::into_response)?;
+    blocking(move || {
+        // Held until the content is stored, even when the client goes away.
+        let _upload = upload;
+        let bytes = encoding.decode(&body, MAX_REQUEST)?;
+        let size = store.sessions.append(
+            &user,
+            (&session_type, &id),
+            query.offset,
+            query.cursor,
+            &bytes,
+            deletion,
+        )?;
+        store.uploaded.fetch_add(1, Ordering::Relaxed);
+        debug!(
+            id,
+            bytes = bytes.len(),
+            received = body.len(),
+            size,
+            "received content"
+        );
+        Ok(Json(Size { size }))
+    })
+    .await
+}
+
+/// Run work on files off the threads that serve requests, and give its
+/// failure as a response.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Response> {
+    let result = tokio::task::spawn_blocking(work).await.map_err(|e| {
+        failed(StatusCode::INTERNAL_SERVER_ERROR, "storing a session", e).into_response()
+    })?;
+    result.map_err(|e| match e {
+        Error::Invalid(reason) => {
+            warn!(reason, "invalid request");
+            (StatusCode::BAD_REQUEST, reason).into_response()
+        }
+        Error::NotFound => StatusCode::NOT_FOUND.into_response(),
+        Error::Deleted => {
+            info!("refused: the client does not know that the user deleted their data");
+            StatusCode::PRECONDITION_FAILED.into_response()
+        }
+        Error::TooLarge => {
+            warn!("content is too large once decoded");
+            StatusCode::PAYLOAD_TOO_LARGE.into_response()
+        }
+        Error::Offset(size) => (StatusCode::CONFLICT, Json(Size { size })).into_response(),
+        Error::Io(e) => {
+            failed(StatusCode::INTERNAL_SERVER_ERROR, "storing a session", e).into_response()
+        }
+    })
+}
+
+/// Log a failure, which the client sees only as `status`.
+fn failed(status: StatusCode, action: &str, error: impl Display) -> StatusCode {
+    error!(%error, "{action} failed");
+    status
+}

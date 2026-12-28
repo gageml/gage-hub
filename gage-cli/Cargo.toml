@@ -12,9 +12,30 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env", "wrap_help"] }
+cliclack = "0.5"
+console = "0.16"
+gage-connector = { path = "../gage-connector" }
 gage-hub = { path = "../gage-hub" }
+indicatif = "0.18"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.11"
+tabled = { version = "0.22", features = ["ansi"] }
+textwrap = "0.16"
 ureq = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [lints]
 workspace = true
