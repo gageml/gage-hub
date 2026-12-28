@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -29,6 +29,7 @@ pub use crate::user::{HUB_USER, User};
 
 mod encoding;
 pub mod id;
+pub mod query;
 pub mod sessions;
 mod user;
 
@@ -87,6 +88,7 @@ pub fn hub_user() -> User {
 #[derive(Debug)]
 pub struct Store {
     sessions: Sessions,
+    cache: PathBuf,
     uploads: Arc<Semaphore>,
     /// How many requests with content were stored since the start.
     uploaded: AtomicU64,
@@ -97,11 +99,13 @@ pub struct Store {
 }
 
 impl Store {
-    /// The store whose files are under `root`, which is created when
-    /// missing.
+    /// The store of the hub whose files are under `root`, which is created
+    /// when missing. The sessions are under `data`, and what is made from
+    /// them is under `cache`.
     pub fn open(root: &Path) -> io::Result<Self> {
         Ok(Self {
-            sessions: Sessions::new(root)?,
+            sessions: Sessions::new(&root.join("data"))?,
+            cache: root.join("cache"),
             uploads: Arc::new(Semaphore::new(MAX_UPLOADS)),
             uploaded: AtomicU64::new(0),
             site_names: Mutex::default(),
@@ -116,9 +120,39 @@ impl Store {
         Ok(())
     }
 
-    /// Where all the files of the store are.
+    /// Where the sessions are kept.
     pub fn root(&self) -> &Path {
         self.sessions.root()
+    }
+
+    /// Where the sessions of a user are kept. A hub is for one, so that is
+    /// where all of them are.
+    pub fn user_dir(&self, user_id: u64) -> PathBuf {
+        self.sessions.user_dir(user_id)
+    }
+
+    /// Where what is made from the sessions is kept, such as the index. It
+    /// can be deleted, and is then made again.
+    pub fn cache_dir(&self) -> &Path {
+        &self.cache
+    }
+
+    /// The sessions held for the user with this id, from every site.
+    pub fn sessions_of(&self, user_id: u64) -> Result<Vec<Held>, Error> {
+        self.sessions.list(user_id)
+    }
+
+    /// What tells whether a page that shows the sessions of a user is as
+    /// they are now. It is another after each change of them, and after a
+    /// restart. Read it before the sessions that the page is made from.
+    pub fn sessions_stamp(&self, user_id: u64) -> String {
+        self.sessions.stamp(user_id)
+    }
+
+    /// Give this user another [`sessions_stamp`](Self::sessions_stamp), as
+    /// when something that a page shows with their sessions changed.
+    pub fn touch_sessions(&self, user_id: u64) {
+        self.sessions.touch(user_id);
     }
 
     /// How many requests with content are being received or stored.
@@ -238,7 +272,7 @@ pub fn service(store: Arc<Store>) -> Router {
 ///
 /// Nothing proves who sends a request yet. A hub listens for its own
 /// computer alone, so who sends one is a program of that computer.
-async fn of_hub_user(
+pub async fn of_hub_user(
     State(store): State<Arc<Store>>,
     mut request: Request,
     next: Next,

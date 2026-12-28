@@ -2,8 +2,8 @@
 //!
 //! A hub is for one user, and runs on a computer of their own. It answers
 //! over HTTP at an address of its computer: `/v1/sessions` is what a
-//! connector sends sessions to, and `/v1/status` is what `gage hub status`
-//! asks.
+//! connector sends sessions to, `/v1/query` is what runs SQL over them, and
+//! `/v1/status` is what `gage hub status` asks.
 //!
 //! Nothing proves who sends a request yet. A hub listens for its own
 //! computer alone, so who sends one is a program of that computer.
@@ -19,16 +19,18 @@
 //! run/       what is so only while the hub runs
 //! ```
 //!
-//! Only `config` and `data` are used so far.
+//! `config`, `data`, and `cache` are used so far.
 
 use std::fs;
 use std::io;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::routing::get;
 use axum::{Json, Router};
+use gage_query::{Engine, SQLITE_HEAP_BYTES, limit_sqlite_heap, spawn_indexer};
 use gage_store::Store;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Runtime;
@@ -91,10 +93,15 @@ pub fn log_to_terminal() {
         .init();
 }
 
+/// How long the indexer waits without a push before it tries again what
+/// failed.
+const INDEX_RETRY: Duration = Duration::from_secs(30);
+
 pub struct Hub {
     root: PathBuf,
     version: String,
     store: Arc<Store>,
+    engine: Arc<Engine>,
 }
 
 impl Hub {
@@ -102,11 +109,14 @@ impl Hub {
     /// is not there. `version` is that of the program that runs it.
     pub fn open(root: &Path, version: &str) -> io::Result<Self> {
         fs::create_dir_all(root)?;
-        let store = Arc::new(Store::open(&root.join("data"))?);
+        let store = Arc::new(Store::open(root)?);
+        limit_sqlite_heap(SQLITE_HEAP_BYTES);
+        let engine = Arc::new(Engine::new(Arc::clone(&store)));
         Ok(Self {
             root: root.to_path_buf(),
             version: version.to_string(),
             store,
+            engine,
         })
     }
 
@@ -124,7 +134,8 @@ impl Hub {
         };
         let v1 = Router::new()
             .route("/status", get(move || async move { status() }))
-            .merge(gage_store::service(Arc::clone(&self.store)));
+            .merge(gage_store::service(Arc::clone(&self.store)))
+            .merge(gage_query::service(Arc::clone(&self.engine)));
         Router::new().nest("/v1", v1)
     }
 
@@ -132,6 +143,7 @@ impl Hub {
     pub fn serve(&self, listener: TcpListener) -> io::Result<()> {
         // What tokio listens at does not block.
         listener.set_nonblocking(true)?;
+        spawn_indexer(Arc::clone(&self.engine), INDEX_RETRY);
         let router = self.router();
         Runtime::new()?.block_on(async move {
             let listener = tokio::net::TcpListener::from_std(listener)?;

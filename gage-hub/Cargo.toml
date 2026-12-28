@@ -8,6 +8,7 @@ repository = "https://github.com/gageml/gage-hub"
 
 [dependencies]
 axum = { workspace = true }
+gage-query = { path = "../gage-query" }
 gage-store = { path = "../gage-store" }
 serde = { workspace = true }
 serde_json = { workspace = true }

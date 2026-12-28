@@ -68,3 +68,41 @@ gage session list --hub
 ```
 
 You should see the sessions pushed from the previous command.
+
+## Query
+
+You can run SQL to query your sessions. You typically would run the queries
+through your agent but this steps shows how you can run SQL yourself.
+
+Start the Gage query REPL:
+
+```shell
+gage query
+```
+
+Run this command:
+
+```sql
+> select id, title, source from session limit 5;
+```
+
+To the REPL, type `\q` and press Enter or press Ctrl+D.
+
+You can also run SQL directly in the terminal:
+
+```shell
+gage query "select type, count(type) from message group by type"
+```
+
+Refer to [Query](query) for details on running queries in Gage.
+
+## MCP
+
+Gage is far more useful in the hands of your agent. Once Gage is installed as an
+MCP server you'll find your session history is referenced as second nature, as
+needed, in your sessions.
+
+Each harness has its own MCP install path. You can execute each manually or use
+xxx from Gage.
+
+The following step installs Gage in Claude Code as an MCP server.

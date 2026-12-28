@@ -76,8 +76,8 @@ creates it. A computer that has no hub has no `hub` directory.
 
 :::note
 
-So far the hub uses `config/listen.json` and `data/sessions/`. The rest is where
-each thing goes when the hub has it.
+So far the hub uses `config/listen.json`, `data/sessions/`, and `cache/index/`.
+The rest is where each thing goes when the hub has it.
 
 :::
 
@@ -90,7 +90,8 @@ or sends sessions creates it.
 ```text
 ~/.gage/connector/
 ├── data/
-│   └── site-id              what this site is known by, whatever it is called
+│   ├── site-id              what this site is known by, whatever it is called
+│   └── query-history        what you typed at the `gage query` prompt
 └── cache/
     └── summaries/           the title and the size of each session that was listed
 ```

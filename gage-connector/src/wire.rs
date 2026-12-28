@@ -1,6 +1,8 @@
 //! What this program and the server say to each other, and the names the
 //! server accepts. The server has its own copy of these.
 
+use std::str::FromStr;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -59,6 +61,51 @@ impl Held {
 #[derive(Serialize, Deserialize)]
 pub struct Size {
     pub size: u64,
+}
+
+/// A request to run a query.
+#[derive(Serialize, Deserialize)]
+pub struct Query {
+    pub sql: String,
+    pub format: Format,
+}
+
+/// The result of a query.
+#[derive(Serialize, Deserialize)]
+pub struct Answer {
+    /// The rows in the format asked for.
+    pub text: String,
+    pub rows: usize,
+    /// What the reader must know of the result, such as that some sessions
+    /// are not searched yet.
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// How the rows of a result are written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    Table,
+    Csv,
+    Json,
+    NdJson,
+    Yaml,
+}
+
+impl FromStr for Format {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name {
+            "table" => Ok(Self::Table),
+            "csv" => Ok(Self::Csv),
+            "json" => Ok(Self::Json),
+            "ndjson" => Ok(Self::NdJson),
+            "yaml" => Ok(Self::Yaml),
+            _ => Err("the formats are table, csv, json, ndjson, and yaml".to_string()),
+        }
+    }
 }
 
 /// Refuse a site name that is empty or more than one line. The error is

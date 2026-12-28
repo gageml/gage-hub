@@ -2,9 +2,11 @@
 
 use std::time::Duration;
 
+use anyhow::bail;
 use ureq::Agent;
 
 use crate::error::guided;
+use crate::wire::{Answer, Query};
 
 /// A request that gets no answer in this time fails.
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -38,6 +40,28 @@ impl Client {
     /// The server's base URL, without a trailing slash.
     pub fn server(&self) -> &str {
         &self.server
+    }
+
+    /// Run a query over the sessions that the hub has.
+    pub fn query(&self, query: &Query) -> anyhow::Result<Answer> {
+        let mut response = self
+            .agent
+            .post(self.url("query"))
+            .send_json(query)
+            .map_err(|e| {
+                let message = format!("{} did not answer: {e}", self.server);
+                guided(message, "Use 'gage hub status' to check the hub.")
+            })?;
+        let status = response.status().as_u16();
+        // A result can be longer than the default limit on an answer.
+        let body = response.body_mut().with_config().limit(u64::MAX);
+        match status {
+            200 => Ok(body.read_json()?),
+            401 => Err(not_logged_in(&self.server)),
+            // What is wrong with the query
+            400 => bail!(body.read_to_string()?),
+            status => bail!("{} answered {status}", self.server),
+        }
     }
 
     pub fn url(&self, path: &str) -> String {

@@ -6,7 +6,7 @@ Manage the hub of this computer.
 
 A [hub](../topics/hub) keeps the sessions of your computers and answers the
 queries of your agents, on a computer of your own. So far it keeps the sessions
-that [`gage session push`](session) sends.
+that [`gage session push`](session) sends, and answers [`gage query`](query).
 
 ## `gage hub start`
 

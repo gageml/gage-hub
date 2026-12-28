@@ -7,6 +7,7 @@ use crate::error::CliError;
 
 mod checks;
 mod cmd_hub;
+mod cmd_query;
 mod cmd_sessions;
 mod cmd_source;
 mod dialog;
@@ -59,6 +60,12 @@ enum Command {
         command: cmd_source::SourceCommand,
     },
 
+    /// Start query REPL / run SQL
+    ///
+    /// Reads statements from a prompt when none is given. Type \? there for
+    /// help.
+    Query(cmd_query::QueryArgs),
+
     /// Manage a hub on this computer
     ///
     /// A hub keeps the sessions of your computers and answers the queries
@@ -96,6 +103,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
     let client = Client::new(&server::url(cli.server.as_deref(), &cmd_hub::root()));
     match command {
         Command::Session { command } => cmd_sessions::run(command, &client),
+        Command::Query(args) => cmd_query::run(&client, args),
         // These were run above, before a hub was asked.
         Command::Init | Command::Installed | Command::Hub { .. } | Command::Source { .. } => Ok(()),
     }

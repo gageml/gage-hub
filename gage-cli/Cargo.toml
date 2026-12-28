@@ -18,6 +18,7 @@ console = "0.16"
 gage-connector = { path = "../gage-connector" }
 gage-hub = { path = "../gage-hub" }
 indicatif = "0.18"
+rustyline = "17"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.11"
