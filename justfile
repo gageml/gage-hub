@@ -1,0 +1,78 @@
+set positional-arguments := true
+
+# Show this help and exit
+help:
+    @just -l --unsorted
+
+# Build for debug
+build:
+    cargo build --locked --workspace
+
+# Run gage (debug)
+run *args:
+    @cargo build --quiet --locked --workspace
+    @target/debug/gage "$@"
+
+# Tags current main as v<version> and pushes the tag, which starts
+# release.yml: it builds every platform and publishes the release when
+# every build succeeds. The version must be the one in Cargo.toml of
+# main, with or without a leading v: it is given to show that a release
+# is meant. Refuses when that version is already tagged.
+#
+
+# Release Gage
+release version="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{ justfile_directory() }}"
+    # Not --tags: the pre tag moves, and git refuses to move it
+    git fetch --quiet origin main
+    version=$(git show origin/main:Cargo.toml | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)
+    if [ -z "$version" ]; then
+        echo "no version in Cargo.toml of main" >&2
+        exit 1
+    fi
+    if [ -z "${1:-}" ]; then
+        echo "this publishes a release of main. To release $version: just release $version" >&2
+        exit 1
+    fi
+    if [ "${1#v}" != "$version" ]; then
+        echo "main is at version $version, not ${1#v}: nothing was released" >&2
+        exit 1
+    fi
+    tag="v$version"
+    if [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+        echo "$tag is already released: raise the version first" >&2
+        exit 1
+    fi
+    git tag "$tag" origin/main
+    git push origin "$tag"
+    echo "Released $tag at $(git rev-parse --short origin/main)"
+    echo "Next: raise the version to the one after it"
+
+# Starts release.yml on main, which builds every platform and publishes
+# the pre-release build. The version must be the one in Cargo.toml of
+# main, with or without a leading v: it is given to show that a
+# pre-release is meant.
+#
+
+# Release Gage as pre-release version
+pre-release version="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{ justfile_directory() }}"
+    git fetch --quiet origin main
+    version=$(git show origin/main:Cargo.toml | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)
+    if [ -z "$version" ]; then
+        echo "no version in Cargo.toml of main" >&2
+        exit 1
+    fi
+    if [ -z "${1:-}" ]; then
+        echo "this publishes a pre-release build of main. To publish $version: just pre-release $version" >&2
+        exit 1
+    fi
+    if [ "${1#v}" != "$version" ]; then
+        echo "main is at version $version, not ${1#v}: nothing was published" >&2
+        exit 1
+    fi
+    gh workflow run release.yml --ref main

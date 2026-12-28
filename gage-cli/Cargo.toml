@@ -1,0 +1,14 @@
+[package]
+name = "gage-cli"
+version.workspace = true
+edition.workspace = true
+description = "The gage program"
+license = "Apache-2.0"
+repository = "https://github.com/gageml/gage-hub"
+
+[[bin]]
+name = "gage"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }

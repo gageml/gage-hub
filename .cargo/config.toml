@@ -1,0 +1,5 @@
+# The programs for Windows hold the C runtime. Without this they need
+# VCRUNTIME140.dll, which Windows does not come with, and Task Scheduler
+# cannot start a program whose DLL is missing.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

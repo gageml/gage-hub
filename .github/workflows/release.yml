@@ -1,0 +1,241 @@
+# Build Gage for each target and publish a GitHub release.
+#
+# The version in Cargo.toml and Cargo.lock is that of the next release. To
+# release: run `just release <version>`, which pushes a tag named v<version>
+# for current main, then raise the version to the one after it. The release
+# is published only when every build succeeds.
+#
+# A manual run builds every target from the commit it is run on and publishes
+# the pre-release build, which is for trying a release on every platform
+# before it is made. One prerelease, tagged `pre`, holds it. Each run
+# replaces its files, so the releases page has one entry for all of them.
+# GitHub passes over a prerelease when it is asked for the latest release, so
+# install.sh and `gage status` do not see it. To build it from main:
+#
+#   just pre-release <version>
+#
+# gage-cli/scripts/install.sh says how to install it.
+#
+# A pull request that changes this file builds every target and publishes
+# nothing.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BIN: gage
+  # What the files of a release are named for
+  NAME: gage
+
+jobs:
+  version:
+    name: version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      label: ${{ steps.version.outputs.label }}
+      reported: ${{ steps.version.outputs.reported }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Version
+        id: version
+        run: |
+          # The version of the workspace, which every package takes
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [ -z "$version" ]; then
+            echo "::error::Could not read the version from Cargo.toml"
+            exit 1
+          fi
+          # What the files are named for, and what the program reports. A
+          # pre-release build reports the version in Cargo.toml, then the
+          # commit.
+          label="$version"
+          reported="$version"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            label=pre
+            reported="$version+pre.${GITHUB_SHA::7}"
+          fi
+          {
+            echo "version=$version"
+            echo "label=$label"
+            echo "reported=$reported"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Tag matches version
+        if: github.event_name == 'push'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $VERSION in Cargo.toml"
+            exit 1
+          fi
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          # The oldest Ubuntu runner, so the binary runs with older
+          # versions of glibc
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+            test: true
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2022
+    # The shell of Windows is another one
+    defaults:
+      run:
+        shell: bash
+    env:
+      LABEL: ${{ needs.version.outputs.label }}
+      REPORTED: ${{ needs.version.outputs.reported }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Rust
+        # With no arguments, installs the toolchain rust-toolchain.toml names
+        run: |
+          rustup toolchain install
+          rustup target add "$TARGET"
+
+      - name: Pre-release version
+        if: github.event_name == 'workflow_dispatch'
+        run: echo "GAGE_DEV_VERSION=$REPORTED" >> "$GITHUB_ENV"
+
+      # On one target alone, to keep a release quick
+      - name: Test
+        if: matrix.test
+        run: cargo test --locked --workspace --target "$TARGET"
+
+      - name: Build
+        run: cargo build --release --locked --target "$TARGET" -p gage-cli
+
+      - name: Run
+        run: |
+          reported="$("target/$TARGET/release/$BIN" --version)"
+          echo "$reported"
+          [ "$reported" = "$BIN $REPORTED" ]
+
+      - name: Package
+        run: |
+          name="$NAME-$LABEL-$TARGET"
+          mkdir -p "dist/$name"
+          cp LICENSE.txt README.md "dist/$name/"
+          ending=
+          if [ "$RUNNER_OS" = Windows ]; then ending=.exe; fi
+          cp "target/$TARGET/release/$BIN$ending" "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+
+      - name: Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}-${{ env.LABEL }}-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          # The release holds the files from here on
+          retention-days: 1
+
+  release:
+    name: release
+    if: github.event_name == 'push'
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          # A semver prerelease carries a suffix (e.g. 0.2.0-rc.1)
+          prerelease=()
+          case "$VERSION" in
+            *-*) prerelease=(--prerelease) ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes \
+            "${prerelease[@]}" \
+            dist/*
+
+  pre:
+    name: pre
+    if: github.event_name == 'workflow_dispatch'
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REPORTED: ${{ needs.version.outputs.reported }}
+        run: |
+          notes="The pre-release build, $REPORTED, for every platform. Each pre-release build replaces the one before it."
+          if gh release view pre >/dev/null 2>&1; then
+            # Move the tag to this commit, then replace the files
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/pre" \
+              -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            gh release upload pre --clobber dist/*
+            gh release edit pre --notes "$notes" --prerelease
+          else
+            gh release create pre \
+              --target "$GITHUB_SHA" \
+              --title "Pre-release build" \
+              --notes "$notes" \
+              --prerelease \
+              --latest=false \
+              dist/*
+          fi
