@@ -719,6 +719,7 @@ fn plan_of(
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::time::Duration;
 
     use super::*;
     use crate::config::Config;
@@ -970,5 +971,88 @@ mod tests {
         assert_eq!(human_size(999), "999 B");
         assert_eq!(human_size(337_000), "337.0 kB");
         assert_eq!(human_size(1_764_112_737), "1.8 GB");
+    }
+
+    #[test]
+    fn a_compressed_session_is_sent_as_its_content_and_not_again_once_held() {
+        let (server, home) = (FakeServer::start(), tempfile::tempdir().unwrap());
+        let client = server.client();
+        let site = Site::new(&client, "ada@box", None);
+        let source = Source {
+            name: "codex".to_string(),
+            collector: &collect::codex::Codex,
+            root: home.path().to_path_buf(),
+        };
+        let day = home.path().join("sessions/2026/12/16");
+        fs::create_dir_all(&day).unwrap();
+        let plain = day.join(format!("rollout-2026-12-16T15-23-22-{ID}.jsonl"));
+        let compressed = day.join(format!("rollout-2026-12-16T15-23-22-{ID}.jsonl.zst"));
+        let content =
+            "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/home/ada\"}}\n{\"n\":1}\n";
+        // Codex writes the compressed file later than it wrote the session
+        let compress = |content: &str, after: u64| {
+            fs::write(
+                &compressed,
+                zstd::encode_all(content.as_bytes(), 0).unwrap(),
+            )
+            .unwrap();
+            let later = SystemTime::now() + Duration::from_secs(after);
+            File::open(&compressed)
+                .unwrap()
+                .set_modified(later)
+                .unwrap();
+        };
+        let push = || {
+            let session = source.sessions().unwrap().remove(0);
+            let mut held = first(&site);
+            let pushed = site.push(&source, &session, &mut held).unwrap();
+            assert_eq!(held, first(&site));
+            let session = source.sessions().unwrap().remove(0);
+            assert_eq!(
+                standing(&source, &session, held.as_ref(), "ada@box"),
+                Standing::Current
+            );
+            assert_eq!(
+                site.push(&source, &session, &mut held).unwrap(),
+                Pushed::Current
+            );
+            pushed
+        };
+
+        // Sent while Codex adds to it, then compressed with nothing added
+        fs::write(&plain, content).unwrap();
+        assert_eq!(sent(push()).bytes, content.len() as u64);
+        compress(content, 10);
+        fs::remove_file(&plain).unwrap();
+        assert_eq!(push(), Pushed::Relabeled);
+        assert_eq!(server.content("codex", ID).unwrap(), content.as_bytes());
+
+        // Compressed with more than the server has
+        let longer = format!("{content}{{\"n\":2}}\n");
+        compress(&longer, 20);
+        assert_eq!(sent(push()).bytes, (longer.len() - content.len()) as u64);
+        assert_eq!(server.content("codex", ID).unwrap(), longer.as_bytes());
+        assert_eq!(first(&site).unwrap().attrs.native_size, longer.len() as u64);
+
+        // Not seen before it was compressed
+        let (server, home) = (FakeServer::start(), tempfile::tempdir().unwrap());
+        let client = server.client();
+        let site = Site::new(&client, "ada@box", None);
+        let source = Source {
+            root: home.path().to_path_buf(),
+            ..source
+        };
+        let day = home.path().join("sessions/2026/12/16");
+        fs::create_dir_all(&day).unwrap();
+        let compressed = day.join(format!("rollout-2026-12-16T15-23-22-{ID}.jsonl.zst"));
+        fs::write(
+            &compressed,
+            zstd::encode_all(content.as_bytes(), 0).unwrap(),
+        )
+        .unwrap();
+        let session = source.sessions().unwrap().remove(0);
+        let pushed = site.push(&source, &session, &mut None).unwrap();
+        assert_eq!(sent(pushed).bytes, content.len() as u64);
+        assert_eq!(server.content("codex", ID).unwrap(), content.as_bytes());
     }
 }

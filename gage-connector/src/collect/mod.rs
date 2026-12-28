@@ -26,6 +26,7 @@ use crate::config::{Config, Sources};
 use crate::error::guided;
 
 pub mod claude;
+pub mod codex;
 
 /// What is at a path that changed.
 #[derive(Debug, PartialEq)]
@@ -269,7 +270,7 @@ pub struct Record {
 }
 
 /// The collectors, in the order their sources are listed.
-const COLLECTORS: [&dyn Collector; 1] = [&claude::Claude];
+const COLLECTORS: [&dyn Collector; 2] = [&claude::Claude, &codex::Codex];
 
 /// A place where sessions are found.
 #[derive(Debug)]
@@ -965,7 +966,7 @@ mod tests {
         .unwrap();
         let (sources, unknown) = known(&config);
         let names: Vec<_> = sources.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["claude", "work"]);
+        assert_eq!(names, ["claude", "codex", "work"]);
         assert_eq!(sources.last().unwrap().root, Path::new("/srv/claude"));
         assert_eq!(unknown, ["old (other:/srv/other)"]);
     }
@@ -1012,7 +1013,7 @@ mod tests {
             sources_named(&Config::default(), &names)
                 .map(|sources| sources.into_iter().map(|s| s.name).collect::<Vec<_>>())
         };
-        assert_eq!(names(&[]).unwrap(), ["claude"]);
+        assert_eq!(names(&[]).unwrap(), ["claude", "codex"]);
         assert_eq!(names(&["claude"]).unwrap(), ["claude"]);
         assert!(names(&["claude", "other"]).is_err());
 
@@ -1034,5 +1035,103 @@ mod tests {
         assert!(sources_named(&config, &[]).unwrap().is_empty());
         let named = sources_named(&config, &["claude".to_string()]).unwrap();
         assert_eq!(named.len(), 1);
+    }
+
+    #[test]
+    fn a_codex_summary_counts_the_conversation_and_takes_the_first_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let lines = [
+            r#"{"type":"session_meta","payload":{"cwd":"/home/ada"}}"#,
+            r#"{"type":"turn_context","payload":{"model":"gpt-x"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>x</environment_context>"}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"developer","content":"rules"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"\nFix it\nnow"}]}}"#,
+            r#"{"type":"event_msg","payload":{"type":"user_message","message":"Fix it"}}"#,
+            r#"{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{}"}}"#,
+            r#"{"type":"response_item","payload":{"type":"function_call_output","output":"ok"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done"}]}}"#,
+            "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assist",
+        ];
+        fs::write(&path, lines.join("\n")).unwrap();
+        let session = |path: PathBuf| Session {
+            id: ID.to_string(),
+            native_id: ID.to_string(),
+            project: String::new(),
+            path,
+            size: 0,
+            modified: SystemTime::UNIX_EPOCH,
+        };
+        let summary = codex::Codex.summary(&session(path.clone())).unwrap();
+        let expected = Summary {
+            title: Some("Fix it".to_string()),
+            model: Some("gpt-x".to_string()),
+            messages: 5,
+            is_empty: false,
+        };
+        assert_eq!(summary, expected);
+
+        fs::write(&path, format!("{}\n", lines.first().unwrap())).unwrap();
+        assert!(codex::Codex.summary(&session(path)).unwrap().is_empty);
+    }
+
+    #[test]
+    fn only_codex_sessions_that_a_person_started_are_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = |n: u32| format!("01a280bd-094b-7f20-911b-9ceeda8610c{n}");
+        let write_bytes = |name: &str, content: &[u8]| {
+            let path = dir.path().join("sessions/2026/12/16").join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, content).unwrap();
+            path
+        };
+        let write = |name: &str, content: &str| write_bytes(name, content.as_bytes());
+        let compressed = |content: &str| zstd::encode_all(content.as_bytes(), 0).unwrap();
+        let file = |n: u32| format!("rollout-2026-12-16T15-23-22-{}.jsonl", id(n));
+        let first = |source: &str| {
+            format!(
+                "{{\"type\":\"session_meta\",\"payload\":{{\"cwd\":\"/home/ada/my_app\"{source}}}}}\n"
+            )
+        };
+        let by_user = first(",\"thread_source\":\"user\"");
+        let user_path = write(&file(1), &by_user);
+        write(&file(2), &first(""));
+        let by_agent = first(",\"thread_source\":\"subagent\"");
+        write(&file(3), &by_agent);
+        let unfinished = write(&file(4), by_user.trim_end());
+        // Compressed: one alone, one beside the file it was made from, one
+        // of a sub-agent, and one that is not whole
+        let zst = |n: u32| format!("{}.zst", file(n));
+        let compressed_path = write_bytes(&zst(5), &compressed(&by_user));
+        write_bytes(&zst(1), &compressed(&by_user));
+        write_bytes(&zst(7), &compressed(&by_agent));
+        write_bytes(&zst(8), &compressed(&by_user)[..10]);
+        write("rollout-2026-12-16T15-23-22-notes.jsonl", &by_user);
+        write(&format!("{}.jsonl", id(6)), &by_user);
+
+        let found = || {
+            let mut sessions = codex::Codex.sessions(dir.path()).unwrap();
+            sessions.sort_by(|a, b| a.id.cmp(&b.id));
+            sessions
+        };
+        let sessions = found();
+        let ids: Vec<_> = sessions.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(ids, [id(1), id(2), id(5)]);
+        assert_eq!(sessions[0].project, "-home-ada-my-app");
+        assert_eq!(sessions[0].path, user_path);
+
+        // A compressed session is as large as its content, and is read
+        let of_compressed = &sessions[2];
+        assert_eq!(of_compressed.path, compressed_path);
+        assert_eq!(of_compressed.size, by_user.len() as u64);
+        assert_eq!(of_compressed.project, "-home-ada-my-app");
+        let directory = codex::Codex.directory(of_compressed).unwrap();
+        assert_eq!(directory, Some(PathBuf::from("/home/ada/my_app")));
+        assert!(codex::Codex.summary(of_compressed).unwrap().is_empty);
+        let content = codex::Codex.content(of_compressed);
+        assert!(matches!(content, Content::Compressed(path) if path == compressed_path));
+
+        fs::write(unfinished, &by_user).unwrap();
+        assert_eq!(found().len(), 4);
     }
 }

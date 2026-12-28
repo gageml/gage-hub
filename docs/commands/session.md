@@ -4,7 +4,7 @@ title: gage session
 
 List the sessions of your coding agents, and send them to the hub.
 
-Gage reads the sessions of Claude Code so far.
+Gage reads Claude Code and Codex sessions.
 
 ## `gage session list`
 

@@ -8,7 +8,7 @@ A _source_ is a directory in which a coding agent keeps its sessions. It is
 written as `SCHEME:PATH`, as in `claude:/home/ada/.claude`. The scheme says
 which agent the sessions are of, and so how to read them.
 
-The only scheme so far is `claude`.
+The schemes are `claude` and `codex`.
 
 ## `gage source list`
 
@@ -19,21 +19,33 @@ gage source list
 ```
 
 ```text
-╭──────────────────┬───────────╮
-│ Name             │ Path      │
-├──────────────────┼───────────┤
-│ claude (default) │ ~/.claude │
-╰──────────────────┴───────────╯
+╭────────┬───────────╮
+│ Name   │ Path      │
+├────────┼───────────┤
+│ claude │ ~/.claude │
+│ codex  │ ~/.codex  │
+╰────────┴───────────╯
 ```
 
-`(default)` marks the source that `gage session list` reads when you give it
-none.
+When one source is marked `(default)`, `gage session list` reads it when you
+don't name a source. A source is the default when it's the only one with
+sessions on this computer, or when you name it `default` in the config.
+
+With more than one source and no default, name the source:
+
+```shell
+gage session list --source codex
+```
 
 ## Where sources come from
 
 Each agent is a source at the directory where it keeps its files, under the name
-of its scheme. For Claude Code that is `~/.claude`, or the directory that
-`CLAUDE_CONFIG_DIR` names when it is set.
+of its scheme:
+
+| Agent       | Directory   | Set another with    |
+| ----------- | ----------- | ------------------- |
+| Claude Code | `~/.claude` | `CLAUDE_CONFIG_DIR` |
+| Codex       | `~/.codex`  | `CODEX_HOME`        |
 
 You name other sources in `~/.gage/config.toml`:
 

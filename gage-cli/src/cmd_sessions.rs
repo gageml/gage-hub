@@ -41,7 +41,7 @@ pub enum SessionCommand {
 /// What follows the short line of the option that names a source.
 pub const SOURCE_HELP: &str = "A source is a name set under source in the config, SCHEME alone for \
 the default directory of that scheme, or SCHEME:PATH. A name is looked up before a scheme. The \
-only scheme so far is claude. Without this option the source is the one named \
+schemes are claude and codex. Without this option the source is the one named \
 default, otherwise the only one on this computer. Use 'gage source list' to show sources.";
 
 #[derive(Args)]
