@@ -7,3 +7,7 @@ CLAUDE.local.md
 
 # Rust
 target
+
+# Docs
+node_modules
+doc_build

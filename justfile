@@ -13,6 +13,14 @@ run *args:
     @cargo build --quiet --locked --workspace
     @target/debug/gage "$@"
 
+# The docs are the Markdown files in docs, shown with Rspress. A page
+# that is open reloads when its file is saved. Needs Node and pnpm.
+#
+
+# Serve the docs, and update them on each change
+docs port="3003":
+    cd docs && pnpm install --frozen-lockfile && pnpm dev --port {{ port }} --host 127.0.0.1
+
 # The program is built again only when its source is newer than it, so
 # that a commit does not wait for cargo.
 #
