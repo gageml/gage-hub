@@ -1,0 +1,9 @@
+# Local
+.claude/*
+!.claude/skills
+!.claude/rules
+.local.*
+CLAUDE.local.md
+
+# Rust
+target
