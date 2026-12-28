@@ -107,13 +107,13 @@ this, ask your agents to review the Gage source code.
 On Linux and macOS:
 
 ```shell
-curl -fsSL https://gage.io/install.sh | sh
+curl -fsSL https://gage.io/init.sh | sh
 ```
 
 On Windows:
 
 ```powershell
-irm https://gage.io/install.ps1 | iex
+irm https://gage.io/init.ps1 | iex
 ```
 
 ## Set up

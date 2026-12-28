@@ -15,7 +15,19 @@ export default defineConfig({
       "/": [
         {
           text: "Introduction",
-          items: [{ text: "Get started", link: "/" }],
+          items: [
+            { text: "Get started", link: "/" },
+            { text: "Install", link: "/install" },
+            { text: "Manual setup", link: "/manual-setup" },
+          ],
+        },
+        {
+          text: "Topics",
+          items: [{ text: "Hub", link: "/topics/hub" }],
+        },
+        {
+          text: "Commands",
+          items: [{ text: "gage init", link: "/commands/init" }],
         },
       ],
     },
