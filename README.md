@@ -253,8 +253,7 @@ gage hub restart
 ### Using gage.io as a relay
 
 To quickly set up your multi-site environment on a relay, Gage provides a public
-relay accessible to authorized users. Send a note to `contact@gageml.com` to
-request authorization.
+relay accessible to authorized users. Use your GitHub account to log in.
 
 First, log into Gage's relay:
 
