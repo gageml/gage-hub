@@ -11,7 +11,10 @@ name = "gage"
 path = "src/main.rs"
 
 [dependencies]
+anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+gage-hub = { path = "../gage-hub" }
+ureq = { workspace = true }
 
 [lints]
 workspace = true

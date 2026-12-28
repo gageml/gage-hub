@@ -24,3 +24,5 @@ In a separate terminal, check the hub status.
 ```shell
 gage hub status
 ```
+
+You should see the hub network listen address and store location.

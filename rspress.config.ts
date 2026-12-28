@@ -25,7 +25,16 @@ export default defineConfig({
         },
         {
           text: "Commands",
-          items: [{ text: "gage init", link: "/commands/init" }],
+          items: [
+            { text: "gage init", link: "/commands/init" },
+            { text: "gage hub", link: "/commands/hub" },
+          ],
+        },
+        {
+          text: "Reference",
+          items: [
+            { text: "Directory layout", link: "/reference/directory-layout" },
+          ],
         },
       ],
     },
