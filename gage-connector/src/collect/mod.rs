@@ -559,7 +559,7 @@ fn only(mut present: impl Iterator<Item = Source>) -> anyhow::Result<Source> {
             let names: Vec<_> = sources.iter().map(|s| s.name.as_str()).collect();
             Err(guided(
                 format!("--source required (available: {})", names.join(", ")),
-                "Use 'gage source default NAME' to set the one to read.",
+                "Run 'gage source default <SOURCE>' to set the default source.",
             ))
         }
     }
@@ -801,7 +801,7 @@ mod tests {
             "--source required (available: claude, work, old)"
         );
         let guidance = crate::error::guidance(&many).unwrap();
-        assert!(guidance.contains("gage source default NAME"));
+        assert!(guidance.contains("'gage source default <SOURCE>'"));
     }
 
     #[test]
