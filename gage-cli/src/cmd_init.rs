@@ -126,7 +126,7 @@ fn role() -> anyhow::Result<Option<Place>> {
 
 /// Where the hub of this computer is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Place {
+pub enum Place {
     Here,
     Elsewhere,
 }
@@ -189,14 +189,14 @@ const PRIVACY: &str = "Sessions are always kept on your computer. When searching
 /// What this run did, and what went wrong, each said in one block at the
 /// end.
 #[derive(Default)]
-struct Outcome {
-    changes: Vec<String>,
-    problems: Vec<String>,
+pub struct Outcome {
+    pub changes: Vec<String>,
+    pub problems: Vec<String>,
 }
 
 impl Outcome {
     /// Show the blocks. A run that did nothing says so.
-    fn show(&self) -> io::Result<()> {
+    pub fn show(&self) -> io::Result<()> {
         if self.changes.is_empty() {
             cli::log::step("No changes")?;
         } else {
@@ -391,7 +391,7 @@ fn set_up(args: &InitArgs) -> Result<DialogResult, DialogError> {
 }
 
 /// Show a spinner with `label` while `f` runs. Nothing is left of it.
-fn step<T>(label: &str, f: impl FnOnce() -> T) -> T {
+pub fn step<T>(label: &str, f: impl FnOnce() -> T) -> T {
     let spinner = cli::spinner();
     spinner.start(label);
     let result = f();
@@ -428,7 +428,7 @@ fn ask_place() -> io::Result<Place> {
 /// The hub that this computer uses, as the user is told it: the start of
 /// its id, and what its computer is called when that is known.
 #[derive(Debug, Clone, PartialEq)]
-struct HubName {
+pub struct HubName {
     id: String,
     site: Option<String>,
 }
@@ -454,7 +454,7 @@ impl fmt::Display for HubName {
 
 /// The hub that a computer with a hub at `place` uses, or `None` when it
 /// is not known which.
-fn hub_name(place: Place) -> Option<HubName> {
+pub fn hub_name(place: Place) -> Option<HubName> {
     match place {
         Place::Here => Some(HubName {
             id: cmd_hub::own_id()?,
@@ -645,7 +645,7 @@ fn leave(hub: Option<HubName>) -> Result<DialogResult, DialogError> {
 }
 
 /// What the user calls each of `agents`, with commas between.
-fn labels(agents: &[Agent]) -> String {
+pub fn labels(agents: &[Agent]) -> String {
     let labels: Vec<_> = agents.iter().map(|agent| agent.label()).collect();
     labels.join(", ")
 }

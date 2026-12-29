@@ -43,6 +43,9 @@ libc = "0.2"
 service-manager = "0.11"
 
 [target.'cfg(windows)'.dependencies]
+# Removing a program that runs, and taking its directory off the user's Path.
+self-replace = "1.5"
+windows-registry = "0.6"
 # Task Scheduler, which keeps the hub and the connector running.
 windows = { version = "0.62", features = [
     "Win32_Foundation",

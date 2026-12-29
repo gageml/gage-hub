@@ -23,6 +23,7 @@ mod cmd_query;
 mod cmd_sessions;
 mod cmd_source;
 mod cmd_status;
+mod cmd_uninstall;
 mod dialog;
 mod error;
 #[cfg(target_os = "macos")]
@@ -38,6 +39,8 @@ mod stop;
 mod style;
 mod summary;
 mod table;
+#[cfg(windows)]
+mod windows_program;
 
 /// A pre-release build is given its version when it is built: the version
 /// in `Cargo.toml`, then `+pre.` and the commit. A build made with the
@@ -150,6 +153,17 @@ enum Command {
     /// stay there.
     Leave,
 
+    /// Uninstall Gage
+    ///
+    /// Stops Gage, leaves the hub that this computer joined, removes Gage
+    /// from your coding agents, and removes the program. Your settings and
+    /// session data stay.
+    Uninstall {
+        /// Skip confirmation
+        #[arg(short, long)]
+        yes: bool,
+    },
+
     /// What the installer runs
     #[command(hide = true)]
     Installed,
@@ -158,7 +172,9 @@ enum Command {
 fn main() -> ExitCode {
     // Every spinner and bar renders with the Gage theme
     dialog::install_theme();
-    let matches = Cli::command().get_matches();
+    let matches = Cli::command()
+        .try_get_matches()
+        .unwrap_or_else(|e| without_hidden(e, &Cli::command()).exit());
     error::set_command(command_path(&matches));
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     if let Some(home) = &cli.gage_home {
@@ -179,6 +195,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
     let command = match &cli.command {
         Command::Init(args) => return cmd_init::run(args),
         Command::Installed => return cmd_init::installed(VERSION),
+        Command::Uninstall { yes } => return cmd_uninstall::run(*yes),
         // What runs a hub does not ask one.
         Command::Hub { command } => return cmd_hub::run(command, VERSION),
         Command::Source { command } => return cmd_source::run(command),
@@ -209,6 +226,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         // These were run above, before a hub was asked.
         Command::Init(_)
         | Command::Installed
+        | Command::Uninstall { .. }
         | Command::Hub { .. }
         | Command::Source { .. }
         | Command::Config(_)
@@ -226,6 +244,42 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         .into()),
         result => result,
     }
+}
+
+/// `error` without the commands that are hidden among those it suggests
+/// in place of one that is not a command. A hidden command is not for the
+/// user to run, so it is not offered.
+fn without_hidden(mut error: clap::Error, command: &clap::Command) -> clap::Error {
+    use clap::error::{ContextKind, ContextValue};
+
+    let Some(ContextValue::Strings(suggested)) = error.get(ContextKind::SuggestedSubcommand) else {
+        return error;
+    };
+    let hidden = hidden_commands(command);
+    let shown: Vec<String> = suggested
+        .iter()
+        .filter(|name| !hidden.contains(name))
+        .cloned()
+        .collect();
+    if shown.is_empty() {
+        drop(error.remove(ContextKind::SuggestedSubcommand));
+    } else {
+        let shown = ContextValue::Strings(shown);
+        drop(error.insert(ContextKind::SuggestedSubcommand, shown));
+    }
+    error
+}
+
+/// The names of the commands of `command` that are hidden, at every level.
+fn hidden_commands(command: &clap::Command) -> Vec<String> {
+    let mut hidden = Vec::new();
+    for subcommand in command.get_subcommands() {
+        if subcommand.is_hide_set() {
+            hidden.push(subcommand.get_name().to_string());
+        }
+        hidden.extend(hidden_commands(subcommand));
+    }
+    hidden
 }
 
 /// The command that `matches` is of, as the user gave it without its
@@ -279,6 +333,22 @@ mod tests {
             path(&["--server", "http://x", "session", "push"]),
             "gage session push"
         );
+    }
+
+    #[test]
+    fn a_hidden_command_is_not_suggested() {
+        let said = |args: &[&str]| {
+            let args = ["gage"].iter().chain(args);
+            let error = Cli::command().try_get_matches_from(args).unwrap_err();
+            without_hidden(error, &Cli::command()).to_string()
+        };
+        let install = said(&["install"]);
+        assert!(install.contains("'init'"), "{install}");
+        assert!(!install.contains("installed"), "{install}");
+        // With nothing left to suggest, there is no tip.
+        let headers = said(&["mcp", "header"]);
+        assert!(!headers.contains("headers"), "{headers}");
+        assert!(hidden_commands(&Cli::command()).contains(&"installed".to_string()));
     }
 
     #[test]
