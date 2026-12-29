@@ -28,6 +28,7 @@ mod error;
 #[cfg(target_os = "macos")]
 mod launchd;
 mod link;
+mod pick;
 mod program;
 mod progress;
 mod relay_login;
@@ -130,8 +131,8 @@ enum Command {
     /// Join a hub on another computer
     ///
     /// Has this computer use the hub that made the ticket. 'gage hub invite'
-    /// on the hub's computer shows the whole command to run. A ticket is
-    /// good once, and for ten minutes.
+    /// on the hub's computer shows the ticket. A ticket is good once, and
+    /// for ten minutes. 'gage init' asks for the ticket and sets up the rest.
     Join {
         /// The ticket that 'gage hub invite' made
         ticket: String,
@@ -166,8 +167,8 @@ fn main() -> ExitCode {
 
 fn run(cli: &Cli) -> Result<(), CliError> {
     let command = match &cli.command {
-        Command::Init(args) => return cmd_init::run(args, VERSION),
-        Command::Installed => return cmd_init::installed(VERSION),
+        Command::Init(args) => return cmd_init::run(args),
+        Command::Installed => return cmd_init::installed(),
         // What runs a hub does not ask one.
         Command::Hub { command } => return cmd_hub::run(command, VERSION),
         Command::Source { command } => return cmd_source::run(command),

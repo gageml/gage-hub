@@ -62,8 +62,9 @@ The settings are:
 | `hub.direct`              | Whether the hub opens a port for other computers. Default: `true` |
 | `connect.sources`         | The sources to copy: `all`, or a list of names                 |
 | `connect.since`           | Only copy sessions that changed since this time                |
-| `connect.include`         | Only copy sessions that ran in these directories               |
-| `connect.exclude`         | Don't copy sessions that ran in these directories              |
+| `connect.include`         | Only copy sessions that ran in these directories, or below one |
+| `connect.exclude`         | Don't copy sessions that ran in these directories, or below one |
+| `connect.projects`        | Only copy sessions that ran in exactly these directories       |
 | `source.<name>`           | A source that you name, as `claude:~/work/.claude`             |
 
 Give a list as it is written in the file, or give its one member:

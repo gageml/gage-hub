@@ -2,18 +2,18 @@
 title: gage init
 ---
 
-Set up Gage on this computer.
+Set up Gage on this computer, or change how it is set up.
 
 ```shell
 gage init [--yes] [--new | --days <N>]
 ```
 
-`gage init` asks where your hub is, which coding agents and projects to copy,
-and how far back. It then starts Gage in the background, gives your agents
-access to the hub, and copies your sessions.
+On a new computer, `gage init` asks how to set Gage up and which sessions to
+copy. It then starts Gage in the background, gives your agents access to the
+hub, and copies your sessions.
 
-Run it again at any time to change an answer. Each question starts with the
-answer you gave before.
+On a computer that is already set up, it shows what the computer is and how it
+copies sessions, and asks what you want to do.
 
 ## Options
 
@@ -24,37 +24,73 @@ answer you gave before.
 | `-d`, `--days <N>` | Only copy the last N days, and what changes from now on   |
 | `-h`, `--help`     | Show help                                                 |
 
-## What it asks
+## On a new computer
 
-### Where is your hub?
+`gage init` says what Gage does and asks whether to continue. Then it asks:
 
-- **Start a hub on this computer.** The hub keeps your sessions and answers
-  queries. Choose this for your first computer, or when you use only one.
-- **Join a hub on another computer.** This computer sends its sessions to a hub
-  that you already run elsewhere. Gage asks for a ticket.
+### How do you want to set up Gage?
 
-To get a ticket, run this on the hub's computer:
+- **On this computer** starts a hub here. The hub keeps your sessions and
+  answers queries. Choose this if you're new to Gage, or use only one computer.
+- **Join a hub on another computer** has this computer send its sessions to a
+  hub that you already run elsewhere. Gage asks for a ticket.
+
+To get a ticket, run this on the hub computer:
 
 ```shell
 gage hub invite
 ```
 
-It shows a line that starts with `gage join`. Paste the whole line when Gage
-asks for the ticket. The ticket alone works too. A ticket is good once, and for
-ten minutes.
+Copy the ticket that it shows and paste it when `gage init` asks. A ticket is
+good once, and for ten minutes.
 
-If the hub does not answer, `gage init` says what to do on the hub's computer
-and asks for a new ticket. You don't have to start over. See
+If the hub does not answer, `gage init` says what to do on the hub computer and
+asks for a new ticket. You don't have to start over. See
 [Topologies](../topologies) for why two computers may not reach each other.
 
-A computer that already joined a hub is not asked. To use another hub, run
-[`gage leave`](join#gage-leave) first.
+It then asks the three questions under
+[Settings](#settings).
 
-### Which agents do you want to use with Gage?
+## On a computer that is set up
+
+`gage init` first says what the computer is and how it copies sessions:
+
+```text
+●  This computer is connected to hub d70a4108da (ada@desktop)
+│
+●  Settings
+│
+│  Sources    Claude Code, Codex
+│  Projects   All
+│  History    Everything
+│
+◆  What do you want to do?
+│  ● Change settings
+│  ○ Leave this hub
+│  ○ Exit this command without making changes
+```
+
+A computer that runs a hub says "This computer is running as hub …". The name
+in brackets is the site name of the hub's computer.
+
+- **Change settings** asks the three questions below, each
+  starting on the current setting.
+- **Leave this hub**, on a computer that joined one, asks you to confirm. Gage
+  then stops copying, removes the hub from your agents, and tells the hub. The
+  sessions already sent stay on the hub.
+- **Join a hub on another computer**, on a computer that runs a hub, asks you
+  to confirm, since the hub here stops and the computers that joined it lose
+  it. It then asks for a ticket. The settings are kept, and the
+  session data on this computer is not deleted.
+- **Exit this command without making changes** ends the command.
+
+## Settings
+
+### Which sources do you want Gage to copy?
 
 Gage lists the coding agents that are installed on this computer or that have
 sessions here, with how many sessions each has. Gage copies the sessions of the
-agents you choose and gives those agents access to the hub.
+ones you select and gives those agents access to the hub.
 
 Gage works with Claude Code and Codex.
 
@@ -63,15 +99,17 @@ The answer is saved as `connect.sources` in the config.
 ### Which projects do you want Gage to copy?
 
 - **All projects** copies every project, also the ones you start later.
-- **Only the projects I choose** shows the projects that your sessions ran in,
-  with how many sessions each has. Gage copies the ones you tick. A project you
-  start later is not copied until you add it.
+- **Selected projects** shows the directories that your sessions ran in, with
+  how many sessions each has, the largest first. Gage copies the ones you
+  select. A project you start later is not copied until you add it.
 
-A project takes in the directories below it. If you tick `~/work` and untick
-`~/work/scratch`, Gage copies everything under `~/work` except
-`~/work/scratch`.
+A project is one directory. Selecting `~/work` copies the sessions that ran in
+`~/work`, and not those that ran in `~/work/app`, which is its own row.
 
-The answer is saved as `connect.include` and `connect.exclude`.
+In the list, Space selects or clears a row, and the first row selects or clears
+all of them.
+
+The answer is saved as `connect.projects`.
 
 ### How far back do you want Gage to copy?
 
@@ -81,7 +119,8 @@ The answer is saved as `connect.include` and `connect.exclude`.
 - **Only new sessions**, which is what your agents write from now on
 
 Each choice shows how many sessions it covers. A session from before the cutoff
-is copied, whole, once it changes.
+is copied, whole, once it changes. On a computer that has a cutoff, the first
+choice is the current setting.
 
 A later run can reach further back. A shorter answer does not delete what the
 hub already has.
@@ -95,20 +134,29 @@ After the questions, `gage init`:
 
 1. **Starts Gage in the background.** On a computer with its own hub, that is
    the hub, which also copies the sessions of that computer. On a computer that
-   joined a hub, it is the connector.
-2. **Gives the hub to your agents.** Each agent you chose gets the hub as an MCP
-   server, as [`gage mcp install`](mcp) does.
-3. **Copies your sessions.** Gage shows the progress and says how many sessions
-   it copied. A later run copies only what the hub lacks. Press Ctrl+C to stop
-   waiting. The copying goes on in the background.
+   joined a hub, it is the connector. Gage that already runs is restarted when
+   a setting changed.
+2. **Gives the hub to your agents.** Each agent you selected gets the hub as an
+   MCP server, as [`gage mcp install`](mcp) does.
+3. **Copies your sessions.** Gage shows the progress. A later run copies only
+   what the hub lacks. Press Ctrl+C to stop waiting. The copying goes on in the
+   background.
 4. **Checks the setup.** These are the checks that [`gage status`](status)
    makes: the hub, the background service, and each agent.
 
-When all is well, it ends with:
+It ends with what it did:
 
 ```text
-Gage is running without issues
+◇  Changes
+│
+│  Started the hub on this computer
+│  Added Gage to Claude Code, Codex
+│  Copied 2566 sessions
+│
+└  Gage is running without issues
 ```
+
+Only what changed is listed. When nothing did, it says "No changes".
 
 Start a new session in your agent and ask it something:
 
@@ -116,13 +164,13 @@ Start a new session in your agent and ask it something:
 What was I last working on? Is there anything left to do?
 ```
 
-When a check fails, `gage init` says what is wrong and ends with an error. Run
-`gage status` for the details.
+When something went wrong, a Problems block lists it and `gage init` ends with
+an error. Run `gage status` for the details.
 
 ## Without the questions
 
 `--yes` runs the setup with no questions. On a first run that is a hub on this
-computer, with every agent that Gage finds and every session. On a later run it
+computer, with every source that Gage finds and every session. On a later run it
 keeps your earlier answers.
 
 ```shell
@@ -144,13 +192,6 @@ gage init --yes
 ```
 
 `gage init` needs `--yes` when it is not run in a terminal.
-
-## Changing where the hub is
-
-- **From a hub here to a hub elsewhere.** Run `gage init` and choose to join.
-  Gage asks you to confirm, since the hub on this computer stops and the
-  computers that joined it have no hub. The sessions it keeps are not deleted.
-- **From a hub elsewhere to a hub here.** Run `gage leave`, then `gage init`.
 
 ## Keeping Gage running on Linux
 

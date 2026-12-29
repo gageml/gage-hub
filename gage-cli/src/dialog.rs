@@ -248,6 +248,45 @@ pub fn wrap_text(term: &Term, text: &str) -> String {
     textwrap::fill(text, width)
 }
 
+/// The log lines of a dialog, with long text wrapped to the dialog's
+/// width so that no line runs past the gutter.
+pub mod log {
+    use std::io;
+
+    use cliclack as cli;
+    use console::Term;
+
+    use super::wrap_text;
+
+    fn wrapped(text: &str) -> String {
+        wrap_text(&Term::stdout(), text)
+    }
+
+    pub fn info(text: impl AsRef<str>) -> io::Result<()> {
+        cli::log::info(wrapped(text.as_ref()))
+    }
+
+    pub fn step(text: impl AsRef<str>) -> io::Result<()> {
+        cli::log::step(wrapped(text.as_ref()))
+    }
+
+    pub fn success(text: impl AsRef<str>) -> io::Result<()> {
+        cli::log::success(wrapped(text.as_ref()))
+    }
+
+    pub fn warning(text: impl AsRef<str>) -> io::Result<()> {
+        cli::log::warning(wrapped(text.as_ref()))
+    }
+
+    pub fn error(text: impl AsRef<str>) -> io::Result<()> {
+        cli::log::error(wrapped(text.as_ref()))
+    }
+
+    pub fn remark(text: impl AsRef<str>) -> io::Result<()> {
+        cli::log::remark(wrapped(text.as_ref()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

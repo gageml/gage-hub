@@ -42,10 +42,9 @@ gage hub invite
 ◇  Will the other computer always be on the same network as this one?
 │  Yes
 │
-●  On the other computer, paste this line into 'gage init' when it asks for a
-│  ticket, or run it there. It is good for 10 minutes.
+●  Paste this ticket on the other computer within 10 minutes:
 │
-│  gage join gage-eyJodWIiOnsiaWQiOiJjOTUyYTAxNDRiNTNjYzc2…
+│  gage-eyJodWIiOnsiaWQiOiJjOTUyYTAxNDRiNTNjYzc2…
 │
 ◒  Waiting for the computer to join
 ```
@@ -54,16 +53,15 @@ Answer **No, or not sure** when the other computer is on another network, or
 moves between networks. Gage then logs the hub in to the gage.io relay first.
 See [Computers on different networks](#computers-on-different-networks).
 
-Copy the whole `gage join` line. The command waits until the other computer
-joins.
+Copy the ticket. The command waits until the other computer joins.
 
-The line works once, and for ten minutes. If it expires, run `gage hub invite`
+The ticket works once, and for ten minutes. If it expires, run `gage hub invite`
 again.
 
 ## Paste the ticket
 
-Back on the other computer, paste the line at the ticket prompt. `gage init`
-joins the hub and goes on to ask which agents and projects to copy, and how far
+Back on the other computer, paste the ticket at the prompt. `gage init` joins
+the hub and goes on to ask which sources and projects to copy, and how far
 back. It then starts the connector, gives the hub to your agents, and copies
 your sessions.
 
@@ -79,9 +77,9 @@ hub only while the connector runs.
 
 ## Step by step
 
-You can also do each step yourself. On the other computer, run the line that
-`gage hub invite` shows, then install and start the connector, and give the hub
-to your agents:
+You can also do each step yourself. On the other computer, join with the ticket
+that `gage hub invite` shows, then install and start the connector, and give
+the hub to your agents:
 
 ```shell
 gage join gage-eyJodWIiOnsiaWQiOiJjOTUyYTAxNDRiNTNjYzc2…
@@ -122,7 +120,10 @@ Start a new session there and ask about work you did on the first computer.
 
 ## Remove a computer
 
-On the other computer, stop the connector and leave:
+On the other computer, run `gage init` and choose **Leave this hub**. It stops
+copying, removes the hub from your agents, and leaves.
+
+To do it by hand, stop the connector and leave:
 
 ```shell
 gage connector stop

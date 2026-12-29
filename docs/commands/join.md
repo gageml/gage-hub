@@ -11,13 +11,12 @@ Use a hub that runs on another computer, with `gage join`. Stop using it with
 gage join <TICKET>
 ```
 
-You don't write this command yourself. Run [`gage hub invite`](hub) on the
-computer with the hub. It shows the whole command, with the ticket in it. Copy
-it and run it on the other computer.
+Run [`gage hub invite`](hub) on the computer with the hub. It shows a ticket.
+Run `gage join` with that ticket on the other computer.
 
 [`gage init`](init) does this and the steps after it in one go. It asks for the
-same line and then sets up the connector and your agents. Use `gage join` when
-you want to do each step yourself, or in a script.
+ticket and then sets up the connector and your agents. Use `gage join` when you
+want to do each step yourself, or in a script.
 
 ```text
 Joined hub 95955962bb
@@ -65,14 +64,14 @@ hub. Most often the two are on different networks, or a firewall is in the way.
 
 On the hub's computer, run `gage hub invite` again and answer **No, or not
 sure** when it asks whether the other computer is always on the same network.
-The hub then uses a relay, and the new ticket carries it. Run the new command
-here.
+The hub then uses a relay, and the new ticket carries it. Join with the new
+ticket here.
 
 See [Topologies](../topologies).
 
 ### Join again
 
-Run `gage hub invite` on the hub's computer and run the new command here. Do
+Run `gage hub invite` on the hub's computer and join with the new ticket here. Do
 this when the hub removed this computer, when it can no longer reach the hub, or
 when you want to move to another hub. Joining again replaces the earlier join.
 

@@ -8,10 +8,10 @@ help:
 build:
     cargo build --locked --workspace
 
-# Run gage (debug)
+# Run gage
 run *args:
-    @cargo build --quiet --locked --workspace
-    @target/debug/gage "$@"
+    @cargo build --quiet --locked --profile local -p gage-cli
+    @target/local/gage "$@"
 
 # Build for release
 build-release:

@@ -83,6 +83,10 @@ pub struct ConnectConfig {
     /// Sessions that ran in one of these directories, or below one, are
     /// not copied, whatever `include` says.
     pub exclude: Vec<String>,
+    /// Only sessions that ran in one of these directories are copied, and
+    /// not those that ran below one. All are when there is none. These are
+    /// the projects that the user selected in setup.
+    pub projects: Vec<String>,
     /// How often the connector tells the server how it stands, in seconds.
     /// It is as the server says when this is not set.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -166,7 +170,12 @@ impl ConnectConfig {
                 ),
                 None => section.remove("since"),
             };
-            for (name, directories) in [("include", &self.include), ("exclude", &self.exclude)] {
+            let lists = [
+                ("include", &self.include),
+                ("exclude", &self.exclude),
+                ("projects", &self.projects),
+            ];
+            for (name, directories) in lists {
                 if directories.is_empty() {
                     section.remove(name);
                 } else {
@@ -179,9 +188,10 @@ impl ConnectConfig {
 }
 
 /// The settings that `set` takes, besides a source under `source`.
-pub const SETTINGS: [&str; 8] = [
+pub const SETTINGS: [&str; 9] = [
     "connect.exclude",
     "connect.include",
+    "connect.projects",
     "connect.report_interval",
     "connect.since",
     "connect.sources",
@@ -406,6 +416,7 @@ mod tests {
         choices.since = None;
         choices.include = vec!["~/oss".to_string()];
         choices.exclude = vec!["~/oss/x".to_string()];
+        choices.projects = vec!["~/work".to_string()];
         choices.save(&path).unwrap();
         assert!(fs::read_to_string(&path).unwrap().starts_with(rest));
         let config = Config::load(&path).unwrap();

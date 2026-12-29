@@ -72,9 +72,9 @@ pub enum HubCommand {
 
     /// Invite another computer to join the hub
     ///
-    /// Shows the command to run on the other computer, and waits for that
-    /// computer to join. The command is good once, and for ten minutes.
-    /// Without a terminal it prints the command alone.
+    /// Shows a ticket to paste into 'gage init' on the other computer, and
+    /// waits for that computer to join. The ticket is good once, and for
+    /// ten minutes. Without a terminal it prints the ticket alone.
     Invite {
         /// Address at which the other computer reaches the hub [default:
         /// those the hub listens on]
@@ -378,12 +378,9 @@ fn relay_logout() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The command that joins the hub under `root`, for another computer to
-/// run. The hub is reached at `addresses`, or where it listens.
-fn join_command(
-    root: &Path,
-    addresses: &[SocketAddr],
-) -> anyhow::Result<(gage_net::Ticket, String)> {
+/// A ticket with which another computer joins the hub under `root`. The
+/// hub is reached at `addresses`, or where it listens.
+fn ticket(root: &Path, addresses: &[SocketAddr]) -> anyhow::Result<gage_net::Ticket> {
     if !answers(root) {
         return Err(guided("the hub is not running", "Use 'gage hub start'."));
     }
@@ -407,17 +404,18 @@ fn join_command(
     {
         relay.pass = gage_hub::account::pass(root).map_err(relay_problem)?;
     }
-    let command = format!("gage join {}", ticket.encode());
-    Ok((ticket, command))
+    Ok(ticket)
 }
 
 fn invite(addresses: &[SocketAddr]) -> Result<(), CliError> {
     let minutes = gage_hub::net::TICKET_TIME.as_secs() / 60;
-    // What a script reads is the command alone.
+    // What a script reads is the ticket alone.
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        let (_, command) = join_command(&root(), addresses)?;
-        println!("{command}");
-        eprintln!("Run this command on the other computer within {minutes} minutes");
+        let ticket = ticket(&root(), addresses)?;
+        println!("{}", ticket.encode());
+        eprintln!(
+            "Paste the ticket into 'gage init' on the other computer within {minutes} minutes"
+        );
         return Ok(());
     }
     dialog::run("Invite a computer", || {
@@ -431,13 +429,14 @@ fn invite(addresses: &[SocketAddr]) -> Result<(), CliError> {
         }
         let spinner = cli::spinner();
         spinner.start("Making a ticket");
-        let made = join_command(&root, addresses);
+        let made = ticket(&root, addresses);
         spinner.clear();
-        let (ticket, command) = made?;
-        // The command is on a line of its own, so that it can be copied.
+        let ticket = made?;
+        // The ticket is on a line of its own, so that it can be copied. It
+        // is not wrapped, since a break would end up in what is copied.
         cli::log::info(format!(
-            "On the other computer, paste this line into 'gage init' when it asks for a \
-             ticket, or run it there. It is good for {minutes} minutes.\n\n{command}"
+            "Paste this ticket on the other computer within {minutes} minutes:\n\n{}",
+            ticket.encode()
         ))?;
         wait_for_join(&root, &ticket)
     })
@@ -483,13 +482,14 @@ fn wait_for_join(root: &Path, ticket: &gage_net::Ticket) -> Result<DialogResult,
     while gage_hub::net::is_pending(root, ticket) {
         if dialog::interrupted() {
             spinner.clear();
-            return Ok("Stopped waiting. The join command is valid until used or expired.".into());
+            return Ok(
+                "Stopped waiting. The ticket stays good until it is used or expires.".into(),
+            );
         }
         if started.elapsed() > gage_hub::net::TICKET_TIME {
             spinner.clear();
             return Err(DialogError::Failed(
-                "The join command expired. Run 'gage hub invite' to generate a new ticket."
-                    .to_string(),
+                "The ticket expired. Run 'gage hub invite' for a new one.".to_string(),
             ));
         }
         thread::sleep(JOIN_LOOK);
@@ -764,6 +764,23 @@ pub fn restart_if_running() -> anyhow::Result<bool> {
     Ok(true)
 }
 
+/// Whether the hub of this computer runs as a service now.
+pub fn is_service_running() -> bool {
+    matches!(service_state(), Ok(State::Running))
+}
+
+/// The start of the id of the hub of this computer, when it has a key.
+pub fn own_id() -> Option<String> {
+    let root = root();
+    let key = root.is_dir().then(|| gage_hub::net::key(&root).ok())??;
+    Some(short(&key.id()).to_string())
+}
+
+/// How many computers joined the hub of this computer.
+pub fn joined_count() -> usize {
+    gage_hub::net::joined(&root()).map_or(0, |joined| joined.len())
+}
+
 /// Where the hub of this computer is for what runs here.
 pub fn url() -> String {
     format!("http://{}", listening(&root()))
@@ -945,6 +962,10 @@ fn start(args: &StartArgs, version: &str) -> anyhow::Result<()> {
     if !is_direct {
         hub.relay_only();
     }
+    // A computer whose name is not known has a hub that says none.
+    if let Ok(site) = config.site() {
+        hub.at_site(&site);
+    }
     keep_own_site(&root, &config, has_connector)?;
     let asked = args.listen.unwrap_or_else(|| listening(&root));
     let listener = TcpListener::bind(asked).map_err(|e| match e.kind() {
@@ -1083,6 +1104,23 @@ fn ask_within(
         None => request,
     };
     request.call()?.body_mut().read_json()
+}
+
+/// How long a hub on another computer has to say what it is called.
+const NAME_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What the computer of the hub that this computer `joined` is called.
+/// `None` is a hub that does not answer, or one of a version that does not
+/// say.
+pub fn joined_site(joined: &link::Joined) -> Option<String> {
+    // The hub is reached through the pipe, which this program has for as
+    // long as it runs when no connector does.
+    link::start(false).ok()?;
+    let url = joined.url();
+    let credential = cmd_auth::load().ok().flatten()?;
+    let credential = Some(credential).filter(|credential| credential.server == url)?;
+    let status = ask_within(joined.address(), Some(&credential.token), NAME_TIMEOUT).ok()?;
+    status.site
 }
 
 /// How long a hub on another computer has to answer, which is first

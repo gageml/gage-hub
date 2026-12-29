@@ -249,8 +249,12 @@ run:
 gage hub invite
 ```
 
-This shows a `gage join` command and waits. Copy the whole command and run it on
-the other computer within ten minutes.
+This shows a ticket and waits. Copy the ticket. On the other computer, run this
+within ten minutes:
+
+```shell
+gage join <ticket>
+```
 
 On the other computer, start a connector:
 

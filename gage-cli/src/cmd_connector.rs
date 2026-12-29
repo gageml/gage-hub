@@ -346,9 +346,9 @@ pub fn remove_service() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whether the connector is installed as a service of its own.
-pub fn is_installed() -> bool {
-    !matches!(service_state(), Ok(State::NotInstalled))
+/// Whether the connector runs as a service of its own now.
+pub fn is_service_running() -> bool {
+    matches!(service_state(), Ok(State::Running))
 }
 
 /// Start the connector service again as this program, when it runs.

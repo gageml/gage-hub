@@ -70,6 +70,11 @@ pub struct Status {
     /// version that does not say.
     #[serde(default)]
     pub disk: Option<u64>,
+    /// What the computer of the hub is called, as its sessions carry it.
+    /// `None` is a hub of a version that does not say, or one whose
+    /// computer has no name.
+    #[serde(default)]
+    pub site: Option<String>,
 }
 
 /// How many bytes the files under `dir` take. What cannot be read counts
@@ -149,6 +154,8 @@ pub struct Hub {
     store: Arc<Store>,
     engine: Arc<Engine>,
     is_direct: bool,
+    /// What the computer of the hub is called, when the hub was told.
+    site: Option<String>,
 }
 
 impl Hub {
@@ -165,6 +172,7 @@ impl Hub {
             store,
             engine,
             is_direct: true,
+            site: None,
         })
     }
 
@@ -173,6 +181,12 @@ impl Hub {
     /// a relay.
     pub fn relay_only(&mut self) {
         self.is_direct = false;
+    }
+
+    /// Have the hub say that its computer is called `site`, which a
+    /// computer that joined shows its user.
+    pub fn at_site(&mut self, site: &str) {
+        self.site = Some(site.to_string());
     }
 
     /// Issue a token to a computer of the user, which it sends with each
@@ -190,6 +204,7 @@ impl Hub {
     fn router(&self) -> Router {
         let (version, root) = (self.version.clone(), self.root.clone());
         let store = Arc::clone(&self.store);
+        let site = self.site.clone();
         let status = move || {
             let sessions = store.sessions(&gage_store::hub_user());
             Json(Status {
@@ -198,6 +213,7 @@ impl Hub {
                 // A hub that cannot read its sessions still says that it runs.
                 sessions: sessions.map_or(0, |sessions| sessions.len()),
                 disk: Some(disk(&root)),
+                site: site.clone(),
             })
         };
         let of_user =
@@ -466,6 +482,7 @@ mod tests {
             root: root.clone(),
             sessions: 0,
             disk: said.disk,
+            site: said.site.clone(),
         };
         assert_eq!(said, expected);
         // A hub of a version that does not say is still read.

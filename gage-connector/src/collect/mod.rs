@@ -380,6 +380,8 @@ static DIRECTORIES: LazyLock<Mutex<Directories>> = LazyLock::new(Mutex::default)
 pub struct Places {
     include: Vec<PathBuf>,
     exclude: Vec<PathBuf>,
+    /// The projects that were selected, each a directory by itself.
+    projects: Vec<PathBuf>,
 }
 
 impl Places {
@@ -388,13 +390,14 @@ impl Places {
         Self {
             include: paths(&config.connect.include),
             exclude: paths(&config.connect.exclude),
+            projects: paths(&config.connect.projects),
         }
     }
 
     /// Whether the config names any directory. Every session is copied
     /// when it names none.
     pub fn is_limited(&self) -> bool {
-        !self.include.is_empty() || !self.exclude.is_empty()
+        !self.include.is_empty() || !self.exclude.is_empty() || !self.projects.is_empty()
     }
 
     /// Whether `session` is one to copy. One whose directory is not known
@@ -409,7 +412,9 @@ impl Places {
     /// Whether the sessions that ran in `directory` are copied.
     pub fn has_directory(&self, directory: &Path) -> bool {
         let is_in = |places: &[PathBuf]| places.iter().any(|place| directory.starts_with(place));
-        !is_in(&self.exclude) && (self.include.is_empty() || is_in(&self.include))
+        // A project is its own directory, and takes in none below it.
+        let is_project = self.projects.is_empty() || self.projects.iter().any(|p| p == directory);
+        is_project && !is_in(&self.exclude) && (self.include.is_empty() || is_in(&self.include))
     }
 }
 
@@ -932,6 +937,19 @@ mod tests {
         assert!(has(&both, "/home/ada/oss"));
         assert!(!has(&both, "/home/ada/client"));
         assert!(!has(&both, "/srv"));
+    }
+
+    #[test]
+    fn a_project_is_its_own_directory_and_none_below_it() {
+        let mut config = Config::default();
+        config.connect.projects = vec!["/home/ada".to_string(), "/home/ada/app".to_string()];
+        let places = Places::new(&config);
+        assert!(places.is_limited());
+        let has = |directory: &str| places.has_directory(Path::new(directory));
+        assert!(has("/home/ada"));
+        assert!(has("/home/ada/app"));
+        assert!(!has("/home/ada/other"));
+        assert!(!has("/home/ada/app/src"));
     }
 
     #[test]

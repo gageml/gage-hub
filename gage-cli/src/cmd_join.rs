@@ -31,7 +31,7 @@ pub fn run(ticket: &str) -> Result<(), CliError> {
     let ticket = ticket_in(ticket).map_err(|e| {
         guided(
             e,
-            "Run 'gage hub invite' on the hub computer and copy the whole command.",
+            "Run 'gage hub invite' on the hub computer and copy the whole ticket.",
         )
     })?;
     // A hub here would issue this computer a token of its own, in place of
@@ -64,14 +64,7 @@ pub fn leave() -> Result<(), CliError> {
         )
         .into());
     }
-    let is_told = tell(&joined);
-    // The token of another hub, as of one on this computer, is not its.
-    let path = credential::path();
-    let credential = Credential::load(&path).context("reading the token")?;
-    if credential.is_some_and(|credential| credential.server == joined.url()) {
-        Credential::remove(&path).context("removing the token")?;
-    }
-    Joined::remove().context("forgetting the hub")?;
+    let is_told = forget(&joined)?;
     let hub = short(&joined.hub.id);
     println!("Left hub {hub}");
     if let Err(e) = is_told {
@@ -79,6 +72,21 @@ pub fn leave() -> Result<(), CliError> {
         eprintln!("It still lists this computer. Use 'gage hub remove' there to remove it.");
     }
     Ok(())
+}
+
+/// Have this computer use the hub that it `joined` no longer, and tell the
+/// hub. Returns why the hub was not told, when it was not. The computer
+/// has left either way.
+pub fn forget(joined: &Joined) -> anyhow::Result<anyhow::Result<()>> {
+    let is_told = tell(joined);
+    // The token of another hub, as of one on this computer, is not its.
+    let path = credential::path();
+    let credential = Credential::load(&path).context("reading the token")?;
+    if credential.is_some_and(|credential| credential.server == joined.url()) {
+        Credential::remove(&path).context("removing the token")?;
+    }
+    Joined::remove().context("forgetting the hub")?;
+    Ok(is_told)
 }
 
 /// How long the hub has to answer a computer that leaves.

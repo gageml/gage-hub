@@ -21,7 +21,7 @@ The hub and your agents are on the same computer. Nothing leaves it.
 └─────────────────────────────┘
 ```
 
-**Set up:** run `gage init` and choose **Start a hub on this computer**.
+**Set up:** run `gage init` and choose **On this computer**.
 
 ## Several computers on one network
 
@@ -41,7 +41,7 @@ The other computers reach the hub directly, as at home or in one office.
    computer**.
 2. On the desktop, run `gage hub invite` and answer **Yes** when it asks whether
    the other computer is always on the same network.
-3. Paste the line that it shows into `gage init` on the laptop.
+3. Paste the ticket that it shows into `gage init` on the laptop.
 
 The hub opens a UDP port for the laptop, 7433 unless you changed it. If a
 firewall runs on the hub's computer, allow UDP on that port.
@@ -61,8 +61,8 @@ direct link when they find that they can.
 ```
 
 **Set up:** as above, but answer **No, or not sure** in `gage hub invite`. It
-opens a browser to log the hub in to the gage.io relay, and then shows the line
-to paste.
+opens a browser to log the hub in to the gage.io relay, and then shows the
+ticket to paste.
 
 To use a relay of your own, see
 [Use your own relay](add-computers#use-your-own-relay).
@@ -83,7 +83,7 @@ to pick that answer whenever you are unsure.
 
 A laptop that joined directly and then leaves the network loses the hub. To fix
 it, run `gage hub invite` on the hub again, answer **No, or not sure**, and
-paste the new line into `gage init` or run it on the laptop. Joining again
+join again on the laptop with the new ticket. Joining again
 replaces the earlier join, and nothing has to be undone.
 
 ## A hub that opens no port
