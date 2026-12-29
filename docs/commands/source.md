@@ -29,13 +29,41 @@ gage source list
 
 When one source is marked `(default)`, `gage session list` reads it when you
 don't name a source. A source is the default when it's the only one with
-sessions on this computer, or when you name it `default` in the config.
+sessions on this computer, or when you set it with `gage source default`.
 
 With more than one source and no default, name the source:
 
 ```shell
 gage session list --source codex
 ```
+
+## `gage source default`
+
+Show the default source.
+
+```shell
+gage source default
+```
+
+```text
+claude
+```
+
+A default that has no name is shown as `SCHEME:PATH`. The command fails when
+there is no default.
+
+To set the default, name the source:
+
+```shell
+gage source default codex
+```
+
+Gage shows the source and asks you to confirm. Use `--yes` to skip the
+question. The source is a name from `gage source list` or `SCHEME:PATH`.
+
+The default is saved as `source.default` in the config. For a name from the
+config, Gage saves the directory the name has now. If you change the name
+later, set the default again.
 
 ## Where sources come from
 
@@ -54,7 +82,8 @@ You name other sources in `~/.gage/config.toml`:
 work = "claude:~/work/.claude"
 ```
 
-A source named `default` is the one that a command reads when you give it none:
+A source named `default` is the one that a command reads when you give it none.
+`gage source default` sets it:
 
 ```toml
 [source]

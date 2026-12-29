@@ -296,6 +296,7 @@ Run `gage hub relay logout` at any time to stop using the relay.
 | `gage query`                                  | Run SQL over your sessions                                                       |
 | `gage session list`, `push`, `delete`, `move` | List sessions, send them to the hub, delete them, or move one to another project |
 | `gage source list`, `status`                  | List the session sources of this computer, and show how each stands              |
+| `gage source default [name]`                  | Show the default source, or set it                                               |
 | `gage config list`, `get`, `set`, `edit`      | Show and change the configuration                                                |
 | `gage auth status`, `logout`                  | Show which hub this computer is connected to, or disconnect from it              |
 | `gage upgrade [version]`                      | Install a newer release in place of this one                                     |
