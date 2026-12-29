@@ -71,7 +71,7 @@ pub fn run(args: &InitArgs) -> Result<(), CliError> {
 }
 
 /// What the install script runs once the program is in place.
-pub fn installed() -> Result<(), CliError> {
+pub fn installed(version: &str) -> Result<(), CliError> {
     if !is_set_up()? {
         // An install that is piped to a shell has no terminal to ask in.
         if io::stdin().is_terminal() && io::stdout().is_terminal() {
@@ -86,9 +86,8 @@ pub fn installed() -> Result<(), CliError> {
         let connector = cmd_connector::restart_if_running()?;
         Ok(hub || connector)
     })?;
-    if restarted {
-        println!("Gage is restarted");
-    }
+    println!("{}", upgraded(version, restarted));
+    println!("Run 'gage init' to modify settings.");
     // What an earlier Gage gave an agent is brought up to date.
     for agent in agent::installed() {
         if matches!(agent.has_gage(), Has::Other(_))
@@ -98,6 +97,16 @@ pub fn installed() -> Result<(), CliError> {
         }
     }
     Ok(())
+}
+
+/// What a computer that is set up is told once the program was replaced.
+/// `is_running` is whether Gage runs in the background as the new program.
+fn upgraded(version: &str, is_running: bool) -> String {
+    if is_running {
+        format!("Gage {version} is installed and running.")
+    } else {
+        format!("Gage {version} is installed.")
+    }
 }
 
 /// Whether this computer runs a hub or joined one.
@@ -1118,6 +1127,15 @@ mod tests {
             role_line(Place::Here, None),
             "This computer is running as hub"
         );
+    }
+
+    #[test]
+    fn an_upgrade_says_which_version_is_installed_and_whether_it_runs() {
+        assert_eq!(
+            upgraded("0.6.0", true),
+            "Gage 0.6.0 is installed and running."
+        );
+        assert_eq!(upgraded("0.6.0", false), "Gage 0.6.0 is installed.");
     }
 
     #[test]

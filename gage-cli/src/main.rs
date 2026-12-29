@@ -178,7 +178,7 @@ fn main() -> ExitCode {
 fn run(cli: &Cli) -> Result<(), CliError> {
     let command = match &cli.command {
         Command::Init(args) => return cmd_init::run(args),
-        Command::Installed => return cmd_init::installed(),
+        Command::Installed => return cmd_init::installed(VERSION),
         // What runs a hub does not ask one.
         Command::Hub { command } => return cmd_hub::run(command, VERSION),
         Command::Source { command } => return cmd_source::run(command),

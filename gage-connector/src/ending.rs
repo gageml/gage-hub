@@ -74,6 +74,24 @@ pub fn ask(pid: u32) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Whether the process with this pid is one of Gage that can be asked to
+/// end, which is so for as long as it runs.
+pub fn is_there(pid: u32) -> io::Result<bool> {
+    let name = name(pid);
+    // SAFETY: the name ends with a zero
+    let handle = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
+    if handle.is_null() {
+        let e = io::Error::last_os_error();
+        return match e.raw_os_error() {
+            Some(code) if code == ERROR_FILE_NOT_FOUND as i32 => Ok(false),
+            _ => Err(e),
+        };
+    }
+    // The handle is closed when this is dropped.
+    drop(Event(handle));
+    Ok(true)
+}
+
 /// The name is for every session of the computer, since the user can be
 /// logged in over SSH too.
 fn name(pid: u32) -> Vec<u16> {
@@ -88,7 +106,9 @@ mod tests {
     #[test]
     fn a_process_is_asked_to_end_by_its_pid() {
         assert!(!ask(u32::MAX).unwrap());
+        assert!(!is_there(std::process::id()).unwrap());
         let ending = Ending::of_this_process().unwrap();
+        assert!(is_there(std::process::id()).unwrap());
         assert!(ask(std::process::id()).unwrap());
         ending.wait().unwrap();
     }

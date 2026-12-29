@@ -3,7 +3,11 @@
 //!
 //! This program is one of the console, and a task that ran it would open
 //! a window at each logon. So a task runs the console host of Windows
-//! without a window, and that runs this program.
+//! without a window, and that runs this program. The console host ends
+//! once it has done so, and Task Scheduler then takes the task to have
+//! ended. So whether a service runs is not asked of Task Scheduler: the
+//! service keeps its process id in a file, and a process of Gage that runs
+//! can be asked for by its id (see `gage_connector::ending`).
 
 use std::env;
 use std::fs::{self, File};
@@ -14,6 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
+use gage_connector::ending;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, RPC_E_CHANGED_MODE};
 use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameSamCompatible};
 use windows::Win32::System::Com::{
@@ -21,23 +26,20 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::TaskScheduler::{
     IRegisteredTask, ITaskFolder, ITaskService, TASK_CREATE_OR_UPDATE,
-    TASK_LOGON_INTERACTIVE_TOKEN, TASK_STATE_QUEUED, TASK_STATE_RUNNING, TaskScheduler,
+    TASK_LOGON_INTERACTIVE_TOKEN, TaskScheduler,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BSTR, HRESULT, PWSTR};
+use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 
 use super::{State, variables};
 
-/// How long the program has to end once its task is stopped.
+/// How long the program has to end once it is asked to.
 const ENDING_TIME: Duration = Duration::from_secs(10);
-
-/// How long a program that cannot start has to end. Windows ends one whose
-/// DLL is missing at once.
-const STARTING_TIME: Duration = Duration::from_secs(2);
-
-/// What Windows ends a program with when a DLL that it needs is missing.
-const DLL_NOT_FOUND: u32 = 0xC000_0135;
 
 /// A service of this program.
 pub struct Unit {
@@ -46,18 +48,22 @@ pub struct Unit {
     description: &'static str,
     /// What the program is run with.
     arguments: [&'static str; 3],
+    /// Where its output goes. The file beside it holds its process id.
+    log: fn() -> PathBuf,
 }
 
 pub const CONNECTOR: Unit = Unit {
     title: "Gage Connector",
     description: "Copies your coding agent sessions to your Gage hub.",
     arguments: ["connector", "start", "--service"],
+    log: crate::cmd_connector::log_path,
 };
 
 pub const HUB: Unit = Unit {
     title: "Gage Hub",
     description: "Keeps your coding agent sessions and answers queries of them.",
     arguments: ["hub", "start", "--service"],
+    log: crate::cmd_hub::log_path,
 };
 
 /// Whether Task Scheduler answers this user.
@@ -65,12 +71,61 @@ pub fn is_available() -> bool {
     folder().is_ok()
 }
 
+/// Where the service that logs to `log` keeps its process id.
+fn pid_file(log: &Path) -> PathBuf {
+    log.with_extension("pid")
+}
+
+/// The process id that the service that logs to `log` kept, when it kept
+/// one.
+fn kept_pid(log: &Path) -> anyhow::Result<Option<u32>> {
+    match fs::read_to_string(pid_file(log)) {
+        Ok(text) => Ok(text.trim().parse().ok()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).context("reading the process id of the service"),
+    }
+}
+
+/// The ids of the processes that run a program with the name of this one.
+fn programs_running() -> anyhow::Result<Vec<u32>> {
+    let this = env::current_exe().context("finding this program")?;
+    let name = this
+        .file_name()
+        .context("finding the name of this program")?;
+    let name = name.to_string_lossy().to_lowercase();
+    // SAFETY: the arguments ask for every process
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error()).context("listing the processes");
+    }
+    // SAFETY: zeros are valid for this structure, which has only numbers
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = u32::try_from(size_of::<PROCESSENTRY32W>()).unwrap_or(0);
+    let mut found = Vec::new();
+    // SAFETY: the snapshot is open, and the entry says its own size
+    let mut has_entry = unsafe { Process32FirstW(snapshot, &raw mut entry) } != 0;
+    while has_entry {
+        let length = entry.szExeFile.iter().position(|c| *c == 0);
+        let file = entry.szExeFile.get(..length.unwrap_or(0)).unwrap_or(&[]);
+        if String::from_utf16_lossy(file).to_lowercase() == name {
+            found.push(entry.th32ProcessID);
+        }
+        // SAFETY: as above
+        has_entry = unsafe { Process32NextW(snapshot, &raw mut entry) } != 0;
+    }
+    // SAFETY: the snapshot is open, and nothing has it after this
+    unsafe { CloseHandle(snapshot) };
+    Ok(found)
+}
+
 /// Have what this process writes from here on go to the end of the file
-/// at `path`. A service has no console that keeps it.
+/// at `path`, and keep the id of this process beside it. A service has no
+/// console that keeps what it writes, and no task that says that it runs.
 pub fn log_to(path: &Path) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
+    fs::write(pid_file(path), std::process::id().to_string())?;
     let file = File::options().append(true).create(true).open(path)?;
     let handle = file.as_raw_handle();
     // SAFETY: the handle is open, and stays so for as long as the process
@@ -88,14 +143,52 @@ pub fn log_to(path: &Path) -> io::Result<()> {
 
 impl Unit {
     pub fn state(&self) -> anyhow::Result<State> {
-        let Some(task) = self.task()? else {
+        if self.task()?.is_none() {
             return Ok(State::NotInstalled);
-        };
-        Ok(if is_running(&task)? {
-            State::Running
-        } else {
-            State::Stopped
+        }
+        Ok(match self.process()? {
+            Some(_) => State::Running,
+            None => State::Stopped,
         })
+    }
+
+    /// The id of the process of the service, when it runs.
+    fn process(&self) -> anyhow::Result<Option<u32>> {
+        if let Some(pid) = kept_pid(&(self.log)())?
+            && ending::is_there(pid).context("asking whether the service runs")?
+        {
+            return Ok(Some(pid));
+        }
+        self.adopted()
+    }
+
+    /// The process of a service that kept no process id, as one that an
+    /// earlier version of this program started. It is the one process of
+    /// Gage that can be asked to end and that is not the other service.
+    /// Its id is kept from here on. With more than one, it is not known
+    /// which it is.
+    fn adopted(&self) -> anyhow::Result<Option<u32>> {
+        let mine = (self.log)();
+        let mut others = Vec::new();
+        for unit in [&CONNECTOR, &HUB] {
+            let log = (unit.log)();
+            if log != mine {
+                others.extend(kept_pid(&log)?);
+            }
+        }
+        let this = std::process::id();
+        let mut found = Vec::new();
+        for pid in programs_running()? {
+            if pid != this && !others.contains(&pid) && ending::is_there(pid).unwrap_or(false) {
+                found.push(pid);
+            }
+        }
+        let [pid] = found.as_slice() else {
+            return Ok(None);
+        };
+        // What cannot be kept is found again the next time.
+        drop(fs::write(pid_file(&mine), pid.to_string()));
+        Ok(Some(*pid))
     }
 
     /// Task Scheduler is not asked, so it is not known.
@@ -148,38 +241,30 @@ impl Unit {
         command
     }
 
-    /// Start the task, and fail when its program ends by a failure right
-    /// away.
+    /// Start the task. One that runs is left to run.
     pub fn start(&self) -> anyhow::Result<()> {
+        if self.process()?.is_some() {
+            return Ok(());
+        }
         let task = self.task()?.context("the task is not there")?;
-        // The result of the task is that of an earlier run until this one
-        // ends.
-        let before = last_run(&task);
         // SAFETY: the argument is valid for the length of the call
         unsafe { task.Run(&VARIANT::default()) }.context("starting the task")?;
-        let until = Instant::now() + STARTING_TIME;
-        while Instant::now() < until {
-            if !is_running(&task)?
-                && last_run(&task) != before
-                && let Some(reason) = failure_of(&task)?
-            {
-                bail!("Gage did not start in the background: {reason}");
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
         Ok(())
     }
 
-    /// Stop the task until the next logon. The program is told that its
-    /// console closes, and ends as it does when a terminal is closed.
+    /// Stop the service until the next logon, by asking its process to
+    /// end.
     pub fn stop(&self) -> anyhow::Result<()> {
-        let Some(task) = self.task()? else {
+        let Some(pid) = self.process()? else {
             return Ok(());
         };
-        // SAFETY: the argument has to be zero
-        unsafe { task.Stop(0) }.context("stopping the task")?;
-        if !has_ended(&task)? {
-            bail!("the task did not end");
+        ending::ask(pid).context("asking Gage to end")?;
+        let until = Instant::now() + ENDING_TIME;
+        while self.process()?.is_some() {
+            if Instant::now() > until {
+                bail!("Gage did not end. End the process {pid} in Task Manager");
+            }
+            thread::sleep(Duration::from_millis(100));
         }
         Ok(())
     }
@@ -268,50 +353,6 @@ fn quote(argument: &str) -> String {
     quoted.push_str(&"\\".repeat(backslashes));
     quoted.push('"');
     quoted
-}
-
-fn failure_of(task: &IRegisteredTask) -> anyhow::Result<Option<String>> {
-    // SAFETY: the call has no requirements
-    let result = unsafe { task.LastTaskResult() }.context("asking how the task ended")?;
-    Ok(failure_text(result.cast_unsigned()))
-}
-
-/// What to say of the result of a task, or `None` when it is no failure.
-/// The result is what the program ended with, or a status of Task
-/// Scheduler, as that the task has not run or that the user ended it.
-fn failure_text(result: u32) -> Option<String> {
-    match result {
-        0 | 0x0004_1300..=0x0004_13FF => None,
-        DLL_NOT_FOUND => Some(format!(
-            "Windows did not find a file that the program needs ({result:#X})"
-        )),
-        _ => Some(format!("the program ended with {result:#X}")),
-    }
-}
-
-/// When the task ran last, as Task Scheduler tells it, or `None` when it
-/// cannot tell.
-fn last_run(task: &IRegisteredTask) -> Option<f64> {
-    // SAFETY: the call has no requirements
-    unsafe { task.LastRunTime() }.ok()
-}
-
-/// Wait for the task to end. Returns whether it did.
-fn has_ended(task: &IRegisteredTask) -> anyhow::Result<bool> {
-    let until = Instant::now() + ENDING_TIME;
-    while is_running(task)? {
-        if Instant::now() > until {
-            return Ok(false);
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
-    Ok(true)
-}
-
-fn is_running(task: &IRegisteredTask) -> anyhow::Result<bool> {
-    // SAFETY: the call has no requirements
-    let state = unsafe { task.State() }.context("asking for the state of the task")?;
-    Ok(state == TASK_STATE_RUNNING || state == TASK_STATE_QUEUED)
 }
 
 /// The folder of tasks that every user can add to.
@@ -421,21 +462,18 @@ mod tests {
     }
 
     #[test]
-    fn a_result_is_a_failure_when_the_program_failed() {
-        // Ended well, has not run, and ended by the user
-        for result in [0, 0x0004_1303, 0x0004_1306] {
-            assert_eq!(failure_text(result), None, "{result:#X}");
-        }
-        let missing = failure_text(DLL_NOT_FOUND).unwrap();
-        assert!(missing.contains("0xC0000135"), "{missing}");
+    fn a_service_keeps_its_process_id_beside_its_log() {
+        let log = Path::new(r"C:\Users\ada\.gage\hub\run\hub.log");
         assert_eq!(
-            failure_text(1).as_deref(),
-            Some("the program ended with 0x1")
+            pid_file(log),
+            Path::new(r"C:\Users\ada\.gage\hub\run\hub.pid")
         );
     }
 
     #[test]
     fn task_scheduler_answers_and_the_user_has_an_account() {
+        // This test is one of the processes that run this program.
+        assert!(programs_running().unwrap().contains(&std::process::id()));
         assert!(is_available());
         HUB.state().unwrap();
         let account = account().unwrap();

@@ -74,6 +74,7 @@ creates it. A computer that has no hub has no `hub` directory.
 │   └── results/             the results of queries, for reading by the page
 └── run/
     ├── hub.log              what a hub that runs as a service logs (macOS, Windows)
+    ├── hub.pid              the process id of a hub that runs as a service (Windows)
     ├── listening.json       where the hub listens now
     ├── relayed.json         how the hub stands with its relay
     └── invites/             the tickets that were made and not yet used
@@ -111,6 +112,7 @@ or sends sessions creates it.
 └── run/
     ├── lock                 held by the connector while it runs
     ├── connector.log        what a connector that runs as a service logs (macOS, Windows)
+    ├── connector.pid        the process id of a connector that runs as a service (Windows)
     └── activity.json        what the connector is doing, for `gage connector status`
 ```
 
