@@ -5,6 +5,8 @@ pub mod client;
 pub mod collect;
 pub mod config;
 pub mod credential;
+#[cfg(windows)]
+pub mod ending;
 pub mod error;
 #[cfg(test)]
 pub mod fake_server;
