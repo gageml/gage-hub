@@ -59,6 +59,15 @@ pub struct FromArgs {
 }
 
 impl FromArgs {
+    /// What `--new` alone says.
+    #[cfg(test)]
+    pub fn new_only() -> Self {
+        Self {
+            new: true,
+            days: None,
+        }
+    }
+
     /// Whether the command says which sessions to copy.
     pub fn is_given(&self) -> bool {
         self.new || self.days.is_some()

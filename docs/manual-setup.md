@@ -184,3 +184,47 @@ Include `--new` as with the connector to copy only new changes. If you want to
 add all sessions to the hub, run without that option.
 
 To verify, use an agent to query recent activity.
+
+## Hub as service
+
+So far we've run the hub as a foreground service. This is a good option to see
+how things work but if you want your sessions available full time, you're better
+off installing the hub as a service on your system.
+
+To install the hub as a service, first stop the hub in its terminal by typing
+Ctrl+C.
+
+Install the hub as a service:
+
+```shell
+gage hub install --connector --new
+```
+
+By specifying `--connector`, you install the hub with connector support. With
+this configuration, the hub automatically copies new and modified sessions.
+`--new` is optional and tells the hub to only copy new or newly modified
+sessions. You can also specify `--days`. To copy all sessions, omit these
+options.
+
+Check its status:
+
+```shell
+gage hub status
+```
+
+Note the hub is not running. Start it:
+
+```shell
+gage hub start
+```
+
+And again check the status:
+
+```shell
+gage hub status
+```
+
+You should see the hub status as **Running**. Note the session count.
+
+To test that the hub picks up new sessions, start a new session and re-run
+`gage hub status`. You should see the session count go up.

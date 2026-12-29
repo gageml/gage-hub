@@ -7,10 +7,11 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::site;
 use anyhow::{Context, anyhow, bail};
-use chrono::{DateTime, FixedOffset, SecondsFormat};
+use chrono::{DateTime, FixedOffset, Local, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
 
@@ -35,6 +36,22 @@ pub struct HubConfig {
     /// Whether the hub runs a connector, which copies the sessions of its
     /// own computer. It does not unless this is set.
     pub connector: bool,
+}
+
+impl HubConfig {
+    /// Write this as the `[hub]` section of the config at `path`, and leave
+    /// the rest of the file as the user has it.
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        edit(path, |document| {
+            document
+                .entry("hub")
+                .or_insert(Item::Table(Table::new()))
+                .as_table_like_mut()
+                .context("hub is not a section")?
+                .insert("connector", value(self.connector));
+            Ok(())
+        })
+    }
 }
 
 /// What the user chose in setup.
@@ -109,6 +126,11 @@ mod all {
 }
 
 impl ConnectConfig {
+    /// Have only sessions that changed since `time` copied.
+    pub fn copy_since(&mut self, time: SystemTime) {
+        self.since = Some(DateTime::<Local>::from(time).fixed_offset());
+    }
+
     /// Write this as the `[connect]` section of the config at `path`, and
     /// leave the rest of the file as the user has it.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
@@ -310,6 +332,32 @@ mod tests {
     fn the_configured_site_is_used_and_other_settings_are_ignored() {
         let config = load("[store]\npath = \"x\"\n[site]\nname = \"me@work\"\n").unwrap();
         assert_eq!(config.site().unwrap(), "me@work");
+    }
+
+    #[test]
+    fn the_hub_section_is_saved_beside_what_the_file_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "# mine\n[site]\nname = \"me@work\"\n").unwrap();
+        HubConfig { connector: true }.save(&path).unwrap();
+        let config = Config::load(&path).unwrap();
+        assert!(config.hub.connector);
+        assert_eq!(config.site().unwrap(), "me@work");
+        assert!(fs::read_to_string(&path).unwrap().starts_with("# mine\n"));
+        HubConfig { connector: false }.save(&path).unwrap();
+        assert!(!Config::load(&path).unwrap().hub.connector);
+    }
+
+    #[test]
+    fn the_time_to_copy_since_is_saved_and_loads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        let mut connect = ConnectConfig::default();
+        connect.copy_since(time);
+        connect.save(&path).unwrap();
+        let since = Config::load(&path).unwrap().connect.since.unwrap();
+        assert_eq!(SystemTime::from(since), time);
     }
 
     #[test]

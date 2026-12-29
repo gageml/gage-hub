@@ -91,7 +91,21 @@ const LOGGED: &str = "info";
 /// Write what the hub logs to the terminal: what `RUST_LOG` asks for, or
 /// else [`LOGGED`].
 pub fn log_to_terminal() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(LOGGED));
+    log(LOGGED);
+}
+
+/// What a hub that runs as a service logs when `RUST_LOG` does not say:
+/// what goes wrong. Nobody reads it as it is written, and it is kept.
+const SERVICE_LOGGED: &str = "warn";
+
+/// Write what the hub logs to where the service manager keeps the output
+/// of the service: what `RUST_LOG` asks for, or else [`SERVICE_LOGGED`].
+pub fn log_as_service() {
+    log(SERVICE_LOGGED);
+}
+
+fn log(default: &str) {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(io::stderr)

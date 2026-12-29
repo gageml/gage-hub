@@ -71,6 +71,7 @@ creates it. A computer that has no hub has no `hub` directory.
 │   ├── index/               the index that queries run over
 │   └── results/             the results of queries, for reading by the page
 └── run/
+    ├── hub.log              what a hub that runs as a service logs (macOS)
     ├── listening.json       where the hub listens now
     ├── relayed.json         how the hub stands with its relay
     └── invites/             the tickets that were made and not yet used
@@ -79,7 +80,7 @@ creates it. A computer that has no hub has no `hub` directory.
 :::note
 
 So far the hub uses `config/listen.json`, `data/sessions/`, `secrets/issued/`,
-`cache/index/`, and `cache/results/`.
+`cache/index/`, `cache/results/`, and `run/hub.log`.
 The rest is where each thing goes when the hub has it.
 
 :::

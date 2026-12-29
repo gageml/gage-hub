@@ -18,9 +18,12 @@ mod cmd_sessions;
 mod cmd_source;
 mod dialog;
 mod error;
+#[cfg(target_os = "macos")]
+mod launchd;
 mod program;
 mod progress;
 mod server;
+mod service;
 mod stop;
 mod style;
 mod summary;
