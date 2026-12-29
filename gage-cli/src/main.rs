@@ -34,7 +34,7 @@ const VERSION: &str = match option_env!("GAGE_DEV_VERSION") {
 
 /// Connect coding agent sessions on this machine to Gage
 #[derive(Parser)]
-#[command(name = "gage", version = VERSION)]
+#[command(name = "gage", version = VERSION, arg_required_else_help = true)]
 struct Cli {
     /// Hub URL [default: the hub of this computer]
     ///
@@ -48,7 +48,7 @@ struct Cli {
     gage_home: Option<PathBuf>,
 
     #[command(subcommand)]
-    command: Option<Command>,
+    command: Command,
 }
 
 #[derive(Subcommand)]
@@ -111,14 +111,14 @@ fn main() -> ExitCode {
 
 fn run(cli: &Cli) -> Result<(), CliError> {
     let command = match &cli.command {
-        None | Some(Command::Init | Command::Installed) => {
+        Command::Init | Command::Installed => {
             println!("Hello, world!");
             return Ok(());
         }
         // What runs a hub does not ask one.
-        Some(Command::Hub { command }) => return cmd_hub::run(command, VERSION),
-        Some(Command::Source { command }) => return cmd_source::run(command),
-        Some(command) => command,
+        Command::Hub { command } => return cmd_hub::run(command, VERSION),
+        Command::Source { command } => return cmd_source::run(command),
+        command => command,
     };
     let client = Client::new(&server::url(cli.server.as_deref(), &cmd_hub::root()));
     match command {
