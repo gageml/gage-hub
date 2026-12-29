@@ -30,7 +30,7 @@ use crate::link;
 use crate::relay_login;
 use crate::service::{self, State};
 use crate::stop;
-use crate::table::{self, StatusLine, StatusRow};
+use crate::table::{self, StatusLine, StatusRow, format_size};
 
 #[derive(Subcommand)]
 pub enum HubCommand {
@@ -963,13 +963,14 @@ fn report_joined(joined: &link::Joined) -> anyhow::Result<Report> {
     let address = row("Address", url.clone());
     let (title, level, rows) = match ask_within(joined.address(), token, JOINED_TIMEOUT) {
         Ok(status) => {
-            let rows = vec![
+            let mut rows = vec![
                 hub("Running on another computer", Level::Ok),
                 id,
                 address,
                 row("Sessions", status.sessions.to_string()),
-                row("Version", status.version),
             ];
+            rows.extend(status.disk.map(|disk| row("Disk", format_size(disk))));
+            rows.push(row("Version", status.version));
             ("Hub is running without issues", Level::Ok, rows)
         }
         // The hub answers, and no longer has this computer.
@@ -1076,8 +1077,9 @@ pub fn report() -> anyhow::Result<Report> {
             rows.extend([
                 row("Store", status.root.display().to_string()),
                 row("Sessions", status.sessions.to_string()),
-                row("Version", status.version),
             ]);
+            rows.extend(status.disk.map(|disk| row("Disk", format_size(disk))));
+            rows.push(row("Version", status.version));
             if is_unreached {
                 ("Hub has a problem", Level::Problem, rows)
             } else {

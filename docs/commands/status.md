@@ -21,6 +21,7 @@ Use it to check everything at once.
 │    Address      http://127.0.0.1:7433       │
 │    Store        /home/ada/.gage/hub         │
 │    Sessions     2569                        │
+│    Disk         1.2 GB                      │
 │                                             │
 │ ✓  Connector    Running (as Hub)            │
 │ ✓  Copying      Up to date (6 sessions)     │

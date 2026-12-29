@@ -66,6 +66,24 @@ pub struct Status {
     pub root: PathBuf,
     /// How many sessions the hub has.
     pub sessions: usize,
+    /// How many bytes the files under the root take. `None` is a hub of a
+    /// version that does not say.
+    #[serde(default)]
+    pub disk: Option<u64>,
+}
+
+/// How many bytes the files under `dir` take. What cannot be read counts
+/// as nothing, and a link is not followed.
+fn disk(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let size = |entry: fs::DirEntry| match entry.metadata() {
+        Ok(meta) if meta.is_dir() => disk(&entry.path()),
+        Ok(meta) if meta.is_file() => meta.len(),
+        _ => 0,
+    };
+    entries.flatten().map(size).sum()
 }
 
 /// Where the hub under `root` keeps the address that it listens on.
@@ -170,6 +188,7 @@ impl Hub {
                 root: root.clone(),
                 // A hub that cannot read its sessions still says that it runs.
                 sessions: sessions.map_or(0, |sessions| sessions.len()),
+                disk: Some(disk(&root)),
             })
         };
         let of_user =
@@ -427,12 +446,19 @@ mod tests {
             .body_mut()
             .read_json()
             .unwrap();
+        // The hub says how much its files take, which is some already.
+        assert!(said.disk.is_some_and(|disk| disk > 0));
         let expected = Status {
             version: "1.2.3".to_string(),
             root: root.clone(),
             sessions: 0,
+            disk: said.disk,
         };
         assert_eq!(said, expected);
+        // A hub of a version that does not say is still read.
+        let earlier = r#"{"version":"1.2.3","root":"/hub","sessions":0}"#;
+        let earlier: Status = serde_json::from_str(earlier).unwrap();
+        assert_eq!(earlier.disk, None);
         fs::remove_dir_all(root).unwrap();
     }
 

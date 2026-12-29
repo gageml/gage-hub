@@ -387,9 +387,12 @@ gage hub status
 │    Address   http://127.0.0.1:7433 │
 │    Store     /home/ada/.gage/hub   │
 │    Sessions  3                     │
+│    Disk      1.4 MB                │
 │    Version   0.6.0                 │
 ╰────────────────────────────────────╯
 ```
+
+`Disk` is how much the files of the hub take: all that is under `Store`.
 
 When the hub does not run, the command says so and ends with 1, so that a script
 can test for a hub:
@@ -444,6 +447,7 @@ that hub. It asks the hub through the encrypted link.
 │    Joined    74712e1519                  │
 │    Address   http://127.0.0.1:46441      │
 │    Sessions  2561                        │
+│    Disk      1.2 GB                      │
 │    Version   0.6.0                       │
 ╰──────────────────────────────────────────╯
 ```
