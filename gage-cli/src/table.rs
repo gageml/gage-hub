@@ -230,17 +230,37 @@ pub struct Sessions<'a> {
 
 /// Print a table whose first column has names: the titles in yellow, and
 /// each name in cyan.
+///
+/// On a terminal the table is no wider than the terminal. The widest
+/// column is cut first, with `…` for what is cut, and never the names.
 pub fn print_names<const N: usize>(header: [&str; N], rows: Vec<[String; N]>) {
+    println!("{}", names_table(header, rows, stdout_width()));
+}
+
+/// The table that [`print_names`] prints, no wider than `width` when
+/// there is one.
+fn names_table<const N: usize>(
+    header: [&str; N],
+    rows: Vec<[String; N]>,
+    width: Option<usize>,
+) -> String {
     let header = header.map(String::from);
-    let table = Table::from_iter(std::iter::once(header).chain(rows))
+    let mut table = Table::from_iter(std::iter::once(header).chain(rows));
+    table
         .with(Style::rounded())
         .modify(Rows::first(), tty(Color::FG_BRIGHT_YELLOW))
         .modify(
             Columns::new(0..1).not(Rows::first()),
             tty(Color::FG_BRIGHT_CYAN),
-        )
-        .to_string();
-    println!("{table}");
+        );
+    if let Some(width) = width {
+        let priority = IdAwarePriority {
+            protect_id: true,
+            weights: Vec::new(),
+        };
+        table.with(Width::truncate(width).suffix("…").priority(priority));
+    }
+    table.to_string()
 }
 
 /// Which color a status table, or a value in one, has.
@@ -529,6 +549,27 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_table_of_names_is_cut_to_the_width_and_keeps_its_names() {
+        let rows = || {
+            vec![[
+                "ada@box".to_string(),
+                "0.6.0+dev.60bc408.dirty".to_string(),
+                "Up to date (2566 sessions)".to_string(),
+            ]]
+        };
+        let header = ["Name", "Version", "Connector"];
+        let whole = names_table(header, rows(), None);
+        let whole = console::strip_ansi_codes(&whole);
+        assert!(whole.contains("0.6.0+dev.60bc408.dirty"), "{whole}");
+        let cut = names_table(header, rows(), Some(40));
+        let cut = console::strip_ansi_codes(&cut);
+        for line in cut.lines() {
+            assert!(console::measure_text_width(line) <= 40, "{cut}");
+        }
+        assert!(cut.contains("ada@box") && cut.contains('…'), "{cut}");
+    }
 
     #[test]
     fn a_status_table_has_a_title_and_then_a_row_for_each_value() {

@@ -19,6 +19,9 @@ gage config list
 ```
 
 ```text
+connect.full_scan_interval = 60
+connect.report_interval = 60
+connect.scan_interval = 5
 connect.sources = "all"
 hub.connector = true
 hub.direct = true
@@ -65,6 +68,9 @@ The settings are:
 | `connect.include`         | Only copy sessions that ran in these directories, or below one |
 | `connect.exclude`         | Don't copy sessions that ran in these directories, or below one |
 | `connect.projects`        | Only copy sessions that ran in exactly these directories       |
+| `connect.scan_interval`   | Seconds between looks at a source that can't be watched. Default: `5` |
+| `connect.full_scan_interval` | Seconds between looks at every source. Default: `60`        |
+| `connect.report_interval` | Seconds between the connector's reports to the hub. Default: `60` |
 | `source.<name>`           | A source that you name, as `claude:~/work/.claude`             |
 
 Give a list as it is written in the file, or give its one member:
@@ -73,6 +79,27 @@ Give a list as it is written in the file, or give its one member:
 gage config set connect.sources '["claude", "codex"]'
 gage config set connect.exclude ~/scratch
 ```
+
+### How the connector finds changes
+
+The connector watches the directory of each source, and copies a change as soon
+as the system reports it. Two settings cover what the watch can't:
+
+- `connect.scan_interval` is for a source that can't be watched, such as one on
+  a file system that reports no changes. The connector looks through such a
+  source this often.
+- `connect.full_scan_interval` is for changes that the watch missed. The
+  connector looks through every source this often, watched or not.
+
+Both are in seconds, and a value below 1 counts as 1. A lower value finds a
+missed change sooner and reads the sources more often.
+
+### What the connector reports
+
+While it runs, the connector tells the hub its version and what it is doing:
+copying, up to date, or failed. [`gage hub sites`](hub#gage-hub-sites) shows
+this for each site. `connect.report_interval` is how often it reports, in
+seconds. It also reports when what it is doing changes.
 
 Gage checks the value before it writes. If the name is not a setting, or the
 value doesn't fit, it says so and changes nothing.

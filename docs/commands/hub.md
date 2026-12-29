@@ -282,12 +282,12 @@ where the other computer is:
 
 ```text
 ◆  Will the other computer always be on the same network as this one?
-│  ● Yes (It reaches the hub directly)
-│  ○ No, or not sure
+│  ● Yes
+│  ○ No or unsure
 ```
 
 - **Yes** makes a ticket for a direct link.
-- **No, or not sure** logs the hub in to the gage.io relay first, as
+- **No or unsure** logs the hub in to the gage.io relay first, as
   [`gage hub relay login`](#gage-hub-relay) does, so that the other computer
   reaches the hub from anywhere. It still uses the direct link when it can.
 
@@ -348,43 +348,112 @@ gage hub sites
 ```
 
 ```text
-╭────────────┬────────────┬──────────────────────────────────────╮
-│ Name       │ Key        │ Site                                 │
-├────────────┼────────────┼──────────────────────────────────────┤
-│ ada@box    │ (this hub) │ 1f0c7a52-6d0e-4a61-9a0c-3a0f1d6b2c11 │
-│ ada@laptop │ 5dddae91b9 │ 9ac018ad-a0e8-4020-8224-aa450c70bc02 │
-╰────────────┴────────────┴──────────────────────────────────────╯
+╭────────────┬──────────┬────────────┬──────────┬───────────┬─────────┬───────────────────────────╮
+│ Name       │ Site     │ Joined     │ Sessions │ Last seen │ Version │ Connector                 │
+├────────────┼──────────┼────────────┼──────────┼───────────┼─────────┼───────────────────────────┤
+│ ada@box    │ 1f0c7a52 │ (this hub) │ 2566     │ 12s ago   │ 0.6.0   │ Up to date (2566 sessions) │
+│ ada@laptop │ 9ac018ad │ yes        │ 412      │ 40s ago   │ 0.6.0   │ Copying 3 of 415          │
+│ ada@old    │ 77b2e0c4 │ no         │ 88       │ 21d ago   │ 0.5.2   │ Up to date (88 sessions)  │
+╰────────────┴──────────┴────────────┴──────────┴───────────┴─────────┴───────────────────────────╯
 ```
 
 A site is a place that sessions come from: a user account on a computer. The
-list has each computer that joined, and the hub's own computer when the hub runs
-a connector. That one is marked `(this hub)`. It has no key, since it reaches
-the hub on its own computer.
+list has every site that joined or that the hub has sessions of.
 
-Use this to confirm that a computer joined.
+| Column    | What it shows                                                        |
+| --------- | -------------------------------------------------------------------- |
+| Name      | What the site is called                                              |
+| Site      | The start of the site's id, which stays the same when the name changes |
+| Joined    | `yes` for a computer that joined, `no` for one that left, and `(this hub)` for the hub's own computer when the hub runs a connector |
+| Sessions  | How many sessions of the site the hub has                            |
+| Last seen | When the site's connector last reported to the hub                   |
+| Version   | The version of Gage that the connector runs                          |
+| Connector | What the connector was doing when it last reported                   |
 
-You can't remove the hub's own computer with `gage hub remove`. To stop copying
-its sessions, run `gage hub install --no-connector` and restart the hub.
+A connector reports about once a minute while it runs. A site whose connector is
+stopped keeps its last report, so look at **Last seen** to tell whether the rest
+of the row is current. To change how often a connector reports, see
+[`connect.report_interval`](config).
+
+Use this to confirm that a computer joined, and to see whether each computer is
+still copying.
+
+A site that left with [`gage leave`](join) is still listed for as long as the hub
+has sessions of it.
 
 ## `gage hub remove`
 
-Remove a computer that joined.
+Remove a site from the hub.
 
 ```shell
-gage hub remove <KEY>
+gage hub remove [OPTIONS] <SITE>
 ```
 
-`<KEY>` is the start of the computer's key, as `gage hub sites` shows it.
+`<SITE>` is the name of the site, or the start of its id, as `gage hub sites`
+shows them.
+
+```shell
+gage hub remove ada@laptop
+```
 
 ```text
-Removed ada@laptop (5dddae91b9)
+┌  Remove site
+│
+▲  You are about to remove site 9ac018ad (ada@laptop).
+│
+◆  Do you want to delete site sessions?
+│  ○ Yes  / ● No
 ```
 
 The hub stops answering that computer, and the token it issued to that computer
-stops working. The sessions it sent stay on the hub. To add it again, run
-`gage hub invite`.
+stops working. To add the computer again, run `gage hub invite`.
+
+Gage then asks whether to delete the sessions that the hub has of the site.
+
+- **No** keeps them. `gage hub sites` still lists the site, as not joined, and
+  its sessions still show in queries.
+- **Yes** deletes them. Gage asks you to type `I AGREE` first:
+
+  ```text
+  ◆  Type I AGREE to confirm
+  │  _
+  ```
+
+  The hub deletes every session of the site, and they no longer show in
+  queries. This can't be undone. The sessions on the other computer are not
+  touched.
+
+To delete the sessions without the question, use `--delete`. Gage still asks
+you to type `I AGREE`.
+
+```shell
+gage hub remove ada@laptop --delete
+```
+
+Use `-y / --yes` to skip what Gage asks, as in a script. With `--yes` alone, the
+sessions are kept. With `--delete --yes`, they are deleted with no question.
+
+You can't remove the hub site, which is the hub's own computer, while the hub
+runs a connector:
+
+```text
+gage hub remove: cannot remove hub site ada@box
+```
+
+Turn the connector off first, and then remove the site:
+
+```shell
+gage config set hub.connector false
+gage hub restart
+gage hub remove ada@box
+```
 
 A computer can also remove itself with [`gage leave`](join).
+
+| Option        | What it does                                              |
+| ------------- | --------------------------------------------------------- |
+| `--delete`    | Delete the sessions that the hub has of the site          |
+| `-y`, `--yes` | Skip the questions. Sessions are kept without `--delete`  |
 
 ## `gage hub relay`
 

@@ -27,22 +27,13 @@ struct State {
     requests: usize,
     answer: Option<u16>,
     accepts_zstd: bool,
-    /// The number of the last deletion.
-    deletion: i64,
     /// How many bytes of content arrived, as they were sent.
     received: usize,
-    /// The version that the user asked for this computer to be upgraded
-    /// to. A program that says it can is told.
-    upgrade: Option<String>,
-    /// The upgrade that the computer said did not work, and why.
-    upgrade_failed: Option<(String, String)>,
     /// The value of the header that names the site, of the last request
     /// that had one.
     site: Option<String>,
     /// What the connector last told of how it stands.
     report: Option<serde_json::Value>,
-    /// What a report is answered with, when that is not the usual.
-    report_answer: Option<String>,
     /// Whether this is a server from before it took reports.
     is_without_reports: bool,
 }
@@ -73,18 +64,12 @@ impl FakeServer {
                 if state.accepts_zstd && request.url().ends_with("/sessions") {
                     headers.push(Header::from_bytes("Accept-Encoding", "zstd").unwrap());
                 }
-                let deletion = state.deletion.to_string();
-                headers.push(Header::from_bytes("Gage-Deletion", deletion).unwrap());
                 let told = |name: &'static str| {
                     let header = request.headers().iter().find(|h| h.field.equiv(name));
                     header.map(|h| h.value.as_str().to_string())
                 };
-                let can_upgrade = told("Gage-Capabilities").is_some_and(|can| can == "upgrade");
                 if let Some(site) = told("Gage-Site") {
                     state.site = Some(site);
-                }
-                if let Some(version) = state.upgrade.as_deref().filter(|_| can_upgrade) {
-                    headers.push(Header::from_bytes("Gage-Upgrade", version).unwrap());
                 }
                 drop(state);
                 let response = Response::new(
@@ -120,20 +105,9 @@ impl FakeServer {
         self.state().received
     }
 
-    /// Have the user ask for this computer to be upgraded to `version`, or
-    /// for nothing again.
-    pub fn ask_upgrade(&self, version: Option<&str>) {
-        self.state().upgrade = version.map(str::to_string);
-    }
-
     /// What the connector last told of how it stands.
     pub fn report(&self) -> Option<serde_json::Value> {
         self.state().report.clone()
-    }
-
-    /// Answer a report with this body, or as usual again.
-    pub fn answer_reports_with(&self, body: Option<&str>) {
-        self.state().report_answer = body.map(str::to_string);
     }
 
     /// Be a server from before it took reports, or one that takes them.
@@ -144,11 +118,6 @@ impl FakeServer {
     /// What the last request that named its site gave as the name.
     pub fn site(&self) -> Option<String> {
         self.state().site.clone()
-    }
-
-    /// The upgrade that the computer said did not work, and why.
-    pub fn upgrade_failed(&self) -> Option<(String, String)> {
-        self.state().upgrade_failed.clone()
     }
 
     /// How many requests there were.
@@ -171,13 +140,6 @@ impl FakeServer {
     /// Lose every session, as a server that was restored can.
     pub fn delete_all(&self) {
         self.state().sessions.clear();
-    }
-
-    /// Delete the user's data, as they can in a browser.
-    pub fn delete_data(&self) {
-        let mut state = self.state();
-        state.sessions.clear();
-        state.deletion += 1;
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -203,23 +165,9 @@ fn answer(state: &mut State, request: &mut Request) -> (u16, Vec<u8>) {
     if !is_authorized {
         return (401, Vec::new());
     }
-    let known = request
-        .headers()
-        .iter()
-        .find(|h| h.field.equiv("Gage-Deletion"))
-        .map(|h| h.value.as_str().parse::<i64>().unwrap());
-    if known.is_some_and(|known| known < state.deletion) {
-        return (412, Vec::new());
-    }
     let key = |session_type: &str, id: &str| (session_type.to_string(), id.to_string());
     match (request.method(), path.as_slice()) {
         (Method::Get, ["auth"]) => ok(json!({"login": "octocat"})),
-        (Method::Delete, ["data"]) => {
-            let sessions = state.sessions.len();
-            state.sessions.clear();
-            state.deletion += 1;
-            ok(json!({"sessions": sessions}))
-        }
         (Method::Get, ["sessions"]) => {
             let held: Vec<Held> = state
                 .sessions
@@ -232,18 +180,9 @@ fn answer(state: &mut State, request: &mut Request) -> (u16, Vec<u8>) {
                 .collect();
             ok(json!(held))
         }
-        (Method::Post, ["upgrade", "failed"]) => {
-            let said: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            let text = |name: &str| said[name].as_str().unwrap().to_string();
-            state.upgrade_failed = Some((text("version"), text("message")));
-            // The server asks no more once the computer tried.
-            state.upgrade = None;
-            (204, Vec::new())
-        }
         (Method::Put, ["connector"]) if !state.is_without_reports => {
             state.report = Some(serde_json::from_slice(&body).unwrap());
-            let usual = json!({"interval": 60, "instructions": []}).to_string();
-            (200, state.report_answer.clone().unwrap_or(usual).into())
+            (204, Vec::new())
         }
         (Method::Put, [_, session_type, id]) => {
             let attrs: Attrs = serde_json::from_slice(&body).unwrap();

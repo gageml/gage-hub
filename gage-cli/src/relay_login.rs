@@ -37,13 +37,13 @@ const PAUSE_SLICE: Duration = Duration::from_millis(100);
 pub fn log_in(server: &str) -> Result<Account, DialogError> {
     let pending = PendingLogin::start(server)?;
     let url = pending.url();
-    cli::log::info("Your sessions are encrypted - gage.io cannot read them.")?;
+    dialog::log::info("Your sessions are encrypted - gage.io cannot read them.")?;
     // The address is on a line of its own, so that it can be copied.
-    cli::log::step(format!(
+    dialog::log::step(format!(
         "Log in with your browser. If it does not open, go to:\n{url}"
     ))?;
     if let Err(e) = open(&url) {
-        cli::log::warning(format!("The browser cannot be opened: {e}"))?;
+        dialog::log::warning(format!("The browser cannot be opened: {e}"))?;
     }
     let spinner = cli::spinner();
     spinner.start("Waiting");

@@ -49,7 +49,7 @@ gage hub invite
 ◒  Waiting for the computer to join
 ```
 
-Answer **No, or not sure** when the other computer is on another network, or
+Answer **No or unsure** when the other computer is on another network, or
 moves between networks. Gage then logs the hub in to the gage.io relay first.
 See [Computers on different networks](#computers-on-different-networks).
 
@@ -101,11 +101,11 @@ gage hub sites
 ```
 
 ```text
-╭────────────┬────────────┬──────────────────────────────────────╮
-│ Name       │ Key        │ Site                                 │
-├────────────┼────────────┼──────────────────────────────────────┤
-│ ada@laptop │ 5dddae91b9 │ 9ac018ad-a0e8-4020-8224-aa450c70bc02 │
-╰────────────┴────────────┴──────────────────────────────────────╯
+╭────────────┬──────────┬────────┬──────────┬───────────┬─────────┬──────────────────────────╮
+│ Name       │ Site     │ Joined │ Sessions │ Last seen │ Version │ Connector                │
+├────────────┼──────────┼────────┼──────────┼───────────┼─────────┼──────────────────────────┤
+│ ada@laptop │ 9ac018ad │ yes    │ 412      │ 40s ago   │ 0.6.0   │ Up to date (412 sessions) │
+╰────────────┴──────────┴────────┴──────────┴───────────┴─────────┴──────────────────────────╯
 ```
 
 On the other computer, check everything at once:
@@ -130,15 +130,21 @@ gage connector stop
 gage leave
 ```
 
-`gage leave` tells the hub. The hub takes the computer off its list and its
-token stops working. The sessions it sent stay on the hub.
+`gage leave` tells the hub. The hub stops answering the computer and its token
+stops working. The sessions it sent stay on the hub, and `gage hub sites` still
+lists the site, as not joined. To have the hub delete them as you leave, run
+`gage leave --delete`.
 
 You can also remove a computer from the hub's side, as when you no longer have
-it. Use the key that `gage hub sites` shows:
+it. Use the name that `gage hub sites` shows:
 
 ```shell
-gage hub remove 5dddae91b9
+gage hub remove ada@laptop
 ```
+
+The hub stops answering that computer. Gage then asks whether to delete the
+sessions that the hub has of it. They are kept unless you answer **Yes** and
+type `I AGREE`.
 
 ## Computers on different networks
 
@@ -151,7 +157,7 @@ of the two computers before it's sent.
 
 ### Use the gage.io relay
 
-`gage hub invite` sets this up when you answer **No, or not sure**. It asks
+`gage hub invite` sets this up when you answer **No or unsure**. It asks
 only while the hub has no relay.
 
 To set it up yourself, run this on the hub's computer:

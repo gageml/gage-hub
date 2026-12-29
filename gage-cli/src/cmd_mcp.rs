@@ -205,7 +205,7 @@ fn install(client: &Client, args: &AgentArgs) -> Result<DialogResult, DialogErro
     // The agents that were picked from a list need no second question.
     if !is_asked {
         if !args.yes {
-            cli::log::info(format!(
+            dialog::log::info(format!(
                 "This will install Gage MCP in {}.",
                 labels(&chosen)
             ))?;
@@ -223,7 +223,7 @@ fn install(client: &Client, args: &AgentArgs) -> Result<DialogResult, DialogErro
         // What worked is in the count at the end. What did not is said.
         if let Err(e) = added {
             failed += 1;
-            cli::log::error(format!("Not installed in {}: {e:#}", agent.label()))?;
+            dialog::log::error(format!("Not installed in {}: {e:#}", agent.label()))?;
         }
     }
     if failed > 0 {
@@ -247,7 +247,7 @@ fn uninstall(args: &AgentArgs) -> Result<DialogResult, DialogError> {
     let is_asked = args.agents.is_empty() && !args.all;
     if !is_asked {
         if !args.yes {
-            cli::log::info(format!(
+            dialog::log::info(format!(
                 "This will uninstall Gage MCP from {}.",
                 labels(&chosen)
             ))?;
@@ -258,7 +258,7 @@ fn uninstall(args: &AgentArgs) -> Result<DialogResult, DialogError> {
     for agent in &chosen {
         if let Err(e) = agent.remove_server() {
             failed += 1;
-            cli::log::error(format!("Not uninstalled from {}: {e:#}", agent.label()))?;
+            dialog::log::error(format!("Not uninstalled from {}: {e:#}", agent.label()))?;
         }
     }
     if failed > 0 {

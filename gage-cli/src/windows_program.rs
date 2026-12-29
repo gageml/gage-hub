@@ -37,7 +37,7 @@ pub fn remove(program: &Path) -> anyhow::Result<()> {
 }
 
 /// Delete the programs that an upgrade replaced. One that still runs stays.
-fn remove_replaced(dir: &Path) -> io::Result<()> {
+pub fn remove_replaced(dir: &Path) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         if path.extension().is_some_and(|e| e == REPLACED)

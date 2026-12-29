@@ -193,7 +193,14 @@ The `Copying` row is one of:
 | Copying 40 of 2542      | It's sending what the hub is missing             |
 | Up to date              | The hub has everything                           |
 | The hub does not answer | The connector has something to send and can't    |
+| Not responding          | The connector started something two minutes ago and has not moved since |
 | Failed                  | Something you have to fix. The row says what     |
+
+A connector that is not responding for five minutes ends itself with a failure.
+The service then starts it again, and it sends what the hub is missing. A
+connector in a terminal ends, and you start it again. When the hub runs the
+connector, the hub ends and its service starts it again. To start it again
+sooner, run `gage connector restart`, or `gage hub restart` for a hub.
 
 When the hub of this computer runs the connector, the title says
 `Connector (as hub) is running without issues` and the `Connector` row says

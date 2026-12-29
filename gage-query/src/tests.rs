@@ -224,6 +224,12 @@ fn a_changed_session_is_read_again_and_a_deleted_one_is_gone() {
     assert_eq!(count("numbat"), "n\n0\n");
     let sql = "SELECT count(*) AS n FROM message";
     assert_eq!(ask(&engine, sql, Format::Csv), "n\n3\n");
+
+    // The last sessions that go are gone from the index too.
+    std::fs::remove_dir_all(data.path().join("data/sessions")).unwrap();
+    engine.store().mark_changed(1, ChangedSessions::Any);
+    engine.update();
+    assert_eq!(ask(&engine, sql, Format::Csv), "n\n0\n");
 }
 
 #[test]

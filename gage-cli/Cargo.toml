@@ -15,6 +15,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 cliclack = "0.5"
 console = "0.16"
+flate2 = "1.2.0"
 gage-connector = { path = "../gage-connector" }
 gage-hub = { path = "../gage-hub" }
 gage-net = { path = "../gage-net" }
@@ -30,6 +31,7 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = "0.11"
 tabled = { version = "0.22", features = ["ansi"] }
+tar = "0.4.47"
 textwrap = "0.16"
 # What the browser brings the answer of a login to.
 tiny_http = "0.12"

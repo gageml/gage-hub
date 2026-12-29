@@ -4,7 +4,6 @@
 //! <root>/sessions/<session type>/<session id>/
 //!     attrs.json                  what the client says of the session
 //!     content/<start>-<end>.zst   a piece of the session's content
-//! <root>/last-deletion
 //! ```
 //!
 //! The session id is the one the agent gave the session, and is unique
@@ -16,10 +15,6 @@
 //! order are the session exactly as the client has it. A session may be
 //! held in part. It is whole when its content is as long as `native_size`
 //! in its attributes.
-//!
-//! The file `last-deletion` has the time the user last deleted their data.
-//! It stays, so that a computer which has not learned of the deletion
-//! cannot send the same sessions again.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -80,6 +75,37 @@ pub struct Held {
     pub attrs: Attrs,
 }
 
+/// A site as the sessions name it: by its id, or by its name when its
+/// sessions have no id, as those of an earlier Gage.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct SiteRef {
+    /// What the site is known by whatever it is called. Empty for a site
+    /// whose sessions have none.
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+}
+
+impl SiteRef {
+    /// The site that the session with `attrs` is of.
+    pub fn of(attrs: &Attrs) -> Self {
+        Self {
+            id: attrs.site_id.clone(),
+            name: attrs.site.clone(),
+        }
+    }
+
+    /// Whether the session with `attrs` is of this site. A site with an id
+    /// is one however it is called.
+    pub fn is_of(&self, attrs: &Attrs) -> bool {
+        if self.id.is_empty() {
+            attrs.site_id.is_empty() && attrs.site == self.name
+        } else {
+            attrs.site_id == self.id
+        }
+    }
+}
+
 impl Held {
     /// Whether all of the content has arrived.
     pub fn is_whole(&self) -> bool {
@@ -96,8 +122,6 @@ pub enum Error {
     /// Content was sent for another place than the end of what the server
     /// has. Carries how much it has.
     Offset(u64),
-    /// The user deleted their data, and the client does not know of it yet.
-    Deleted,
     /// The content is longer than a request may carry.
     TooLarge,
     Io(io::Error),
@@ -293,49 +317,33 @@ impl Sessions {
         Ok(renamed)
     }
 
-    /// When a user last deleted their data, in UNIX milliseconds, or 0 when
-    /// they never did. It is greater with each deletion.
-    pub fn last_deletion(&self, user_id: u64) -> io::Result<u64> {
-        let path = self.last_deletion_path(user_id);
-        match fs::read_to_string(&path) {
-            Ok(text) => text
-                .trim()
-                .parse()
-                .map_err(|e| io::Error::other(format!("{}: {e}", path.display()))),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(0),
-            Err(e) => Err(e),
+    /// Delete every session of `site`, and say how many there were. What
+    /// is made from them is brought up to date as after a push.
+    pub fn delete_site(&self, user_id: u64, site: &SiteRef) -> Result<usize, Error> {
+        let changing = lock(&self.changing);
+        let mut deleted = 0;
+        for dir in self.session_dirs(user_id)? {
+            let Some(stored) = read_attrs(&dir)? else {
+                continue;
+            };
+            if site.is_of(&stored.attrs) {
+                remove_dir(&dir)?;
+                deleted += 1;
+            }
         }
-    }
-
-    fn last_deletion_path(&self, _user_id: u64) -> PathBuf {
-        self.root.join(LAST_DELETION)
-    }
-
-    /// Refuse a write of a client that knows of no later deletion than
-    /// `known`. One that does not say what it knows is not refused. This is
-    /// for a caller that holds `changing`.
-    fn check_deletion(&self, user_id: u64, known: Option<u64>) -> Result<(), Error> {
-        match known {
-            Some(known) if known < self.last_deletion(user_id)? => Err(Error::Deleted),
-            _ => Ok(()),
+        drop(changing);
+        if deleted > 0 {
+            self.mark_pushed(user_id, ChangedSessions::Any);
         }
+        Ok(deleted)
     }
 
     /// Create a session or replace its attributes. With `restart`, the
-    /// content held before is dropped. `deletion` is the last deletion that
-    /// the client knows of, when it says so.
-    pub fn put(
-        &self,
-        user: &User,
-        id: &str,
-        attrs: &Attrs,
-        restart: bool,
-        deletion: Option<u64>,
-    ) -> Result<(), Error> {
+    /// content held before is dropped.
+    pub fn put(&self, user: &User, id: &str, attrs: &Attrs, restart: bool) -> Result<(), Error> {
         check_site(&attrs.site).map_err(Error::Invalid)?;
         let dir = self.session_dir(user.id, &attrs.session_type, id)?;
         let _changing = lock(&self.changing);
-        self.check_deletion(user.id, deletion)?;
         // A query names a session by its id alone.
         let other = subdirs(&self.user_dir(user.id).join("sessions"))?
             .into_iter()
@@ -378,8 +386,7 @@ impl Sessions {
 
     /// Add `bytes` to the end of a session's content, which the client
     /// believes to be at `offset`, and keep `cursor` when there is one.
-    /// Returns how much the server then has. `deletion` is as for
-    /// [`put`](Self::put).
+    /// Returns how much the server then has.
     ///
     /// The cursor is kept after the bytes. Cut off in between, the client
     /// sends these bytes again, so content with a cursor can repeat.
@@ -390,11 +397,9 @@ impl Sessions {
         offset: u64,
         cursor: Option<String>,
         bytes: &[u8],
-        deletion: Option<u64>,
     ) -> Result<u64, Error> {
         let dir = self.session_dir(user.id, session_type, id)?;
         let _changing = lock(&self.changing);
-        self.check_deletion(user.id, deletion)?;
         let mut stored = read_attrs(&dir)?.ok_or(Error::NotFound)?;
         let size = content_size(&pieces(&dir)?);
         if size != offset {
@@ -566,9 +571,6 @@ fn remove_dir(dir: &Path) -> io::Result<()> {
 }
 
 const CONTENT: &str = "content";
-
-/// The file with the time of the last deletion.
-const LAST_DELETION: &str = "last-deletion";
 
 /// The directory with the sessions.
 const SESSIONS: &str = "sessions";
@@ -909,12 +911,12 @@ mod tests {
     /// A store that holds one session with no content yet.
     fn sessions(root: &Path) -> Sessions {
         let sessions = Sessions::new(root).unwrap();
-        sessions.put(&ada(), ID, &attrs(), false, None).unwrap();
+        sessions.put(&ada(), ID, &attrs(), false).unwrap();
         sessions
     }
 
     fn append(sessions: &Sessions, offset: u64, bytes: &[u8]) -> Result<u64, Error> {
-        sessions.append(&ada(), ("claude", ID), offset, None, bytes, None)
+        sessions.append(&ada(), ("claude", ID), offset, None, bytes)
     }
 
     fn held(sessions: &Sessions) -> Held {
@@ -1030,7 +1032,7 @@ mod tests {
             assert_eq!(line, Some(text));
         }
         // Sent again from the start, the session has other lines.
-        sessions.put(&ada(), ID, &attrs(), true, None).unwrap();
+        sessions.put(&ada(), ID, &attrs(), true).unwrap();
         append(&sessions, 0, b"a\nline 1 and more\n").unwrap();
         assert_eq!(lines.line(ID, 0, 6).unwrap(), None);
         assert_eq!(lines.line(ID, second, 6).unwrap(), None);
@@ -1049,9 +1051,9 @@ mod tests {
             serde_json::to_string(&attrs()).unwrap(),
         )
         .unwrap();
-        sessions.put(&ada(), ID, &attrs(), false, None).unwrap();
+        sessions.put(&ada(), ID, &attrs(), false).unwrap();
         assert!(held(&sessions).generation.is_empty());
-        sessions.put(&ada(), ID, &attrs(), true, None).unwrap();
+        sessions.put(&ada(), ID, &attrs(), true).unwrap();
         let upload = held(&sessions);
         assert!(!upload.generation.is_empty());
         assert!(
@@ -1060,7 +1062,7 @@ mod tests {
                 .get("generation")
                 .is_none()
         );
-        sessions.put(&ada(), ID, &attrs(), false, None).unwrap();
+        sessions.put(&ada(), ID, &attrs(), false).unwrap();
         append(&sessions, 0, b"more").unwrap();
         assert_eq!(held(&sessions).generation, upload.generation);
     }
@@ -1074,7 +1076,7 @@ mod tests {
             let result = append(&sessions, offset, b"x");
             assert!(matches!(result, Err(Error::Offset(4))), "{offset}");
         }
-        sessions.put(&ada(), ID, &attrs(), true, None).unwrap();
+        sessions.put(&ada(), ID, &attrs(), true).unwrap();
         assert_eq!(content(&sessions), b"");
         append(&sessions, 0, b"new").unwrap();
         assert_eq!(content(&sessions), b"new");
@@ -1150,13 +1152,11 @@ mod tests {
         };
         let other = "8eaa2a2d-d8b1-59af-a17e-8fb387f2a3a4";
         let nameless = "d1259b82-a7dc-4a43-b733-b810cdef1029";
-        held.put(&ada(), ID, &of("box", "site-1"), false, None)
-            .unwrap();
+        held.put(&ada(), ID, &of("box", "site-1"), false).unwrap();
         // Another site that is called the same, and one that has no id.
-        held.put(&ada(), other, &of("box", "site-2"), false, None)
+        held.put(&ada(), other, &of("box", "site-2"), false)
             .unwrap();
-        held.put(&ada(), nameless, &of("box", ""), false, None)
-            .unwrap();
+        held.put(&ada(), nameless, &of("box", ""), false).unwrap();
         held.take_changed();
         let sites = || {
             let mut sites: Vec<(String, String)> = held
@@ -1195,17 +1195,17 @@ mod tests {
         let first = sessions.stamp(ADA);
         assert_eq!(sessions.stamp(ADA), first);
 
-        sessions.put(&ada(), ID, &attrs(), false, None).unwrap();
+        sessions.put(&ada(), ID, &attrs(), false).unwrap();
         let put = sessions.stamp(ADA);
         assert_ne!(put, first);
         sessions
-            .append(&ada(), ("claude", ID), 0, None, b"x", None)
+            .append(&ada(), ("claude", ID), 0, None, b"x")
             .unwrap();
         let appended = sessions.stamp(ADA);
         assert_ne!(appended, put);
         // Nothing was added, so nothing changed.
         sessions
-            .append(&ada(), ("claude", ID), 1, None, b"", None)
+            .append(&ada(), ("claude", ID), 1, None, b"")
             .unwrap();
         assert_eq!(sessions.stamp(ADA), appended);
 
@@ -1251,7 +1251,7 @@ mod tests {
         let cursor = Some("msg_1".to_string());
         let key = ("claude", ID);
         sessions
-            .append(&ada(), key, 0, cursor.clone(), b"x", None)
+            .append(&ada(), key, 0, cursor.clone(), b"x")
             .unwrap();
         assert_eq!(held(&sessions).attrs.cursor, cursor);
         append(&sessions, 1, b"y").unwrap();
@@ -1268,7 +1268,7 @@ mod tests {
                 session_type,
                 ..attrs()
             };
-            sessions.put(&ada(), id, &attrs, false, None)
+            sessions.put(&ada(), id, &attrs, false)
         };
         for (id, session_type) in [("../x", "claude"), ("x", "../claude"), ("", "claude")] {
             let result = put(id, session_type);

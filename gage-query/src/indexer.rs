@@ -69,8 +69,15 @@ impl Engine {
                 .map_err(|e| format!("{e:?}"))?,
         };
         let user_dir = self.store.cache_dir().to_path_buf();
-        // The user deleted everything. Nothing is made for no sessions.
+        // Nothing is made for no sessions. What was made of sessions that
+        // are gone since, as those of a site that was removed, is.
         if held.is_empty() {
+            let has_index = index::path_to_read(&user_dir).map_err(|e| e.to_string())?;
+            if has_index.is_some() {
+                let mut index = Index::open(&user_dir)?;
+                index.retain(&held).map_err(|e| e.to_string())?;
+                self.store.touch_sessions(user_id);
+            }
             return Ok(());
         }
         let mut index = Index::open(&user_dir)?;

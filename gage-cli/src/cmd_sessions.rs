@@ -3,11 +3,12 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
+use std::io;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, anyhow, bail};
 use clap::{Args, Subcommand};
-use cliclack as cli;
+use console::{Term, style};
 use gage_connector::client::Client;
 use gage_connector::collect::{self, Found, Places, Session, Source, select, sources_named};
 use gage_connector::config::{self, Config};
@@ -17,12 +18,15 @@ use gage_connector::site;
 use gage_connector::wire::Held;
 
 use crate::cmd_auth;
+use crate::cmd_delete::{self, DeleteArgs};
+use crate::cmd_move::{self, MoveArgs};
 use crate::dialog::{self, DialogError, DialogResult};
 use crate::error::CliError;
 use crate::progress::{self, Indicator};
 use crate::summary;
 use crate::table::{
-    IdHighlighter, LimitArgs, Sessions, format_elapsed, format_project, format_size,
+    IdHighlighter, LimitArgs, Sessions, format_elapsed, format_project, format_size, short_id,
+    style_whole_id,
 };
 
 #[derive(Subcommand)]
@@ -39,6 +43,18 @@ pub enum SessionCommand {
     /// Sends only what the hub lacks, so a push that was cut off
     /// continues when it is run again.
     Push(PushArgs),
+
+    /// Delete sessions on this computer
+    ///
+    /// Removes the files of the sessions from their source. Sessions that
+    /// the hub has stay there. Only Claude Code sessions can be deleted.
+    Delete(DeleteArgs),
+
+    /// Move a session to another project
+    ///
+    /// The session is then one of the project of the directory, as if the
+    /// agent had run there. Only Claude Code sessions can be moved.
+    Move(MoveArgs),
 }
 
 /// What follows the short line of the option that names a source.
@@ -106,6 +122,8 @@ pub fn run(command: &SessionCommand, client: &Client) -> Result<(), CliError> {
         SessionCommand::List(args) if args.hub => Ok(list_stored(client, args)?),
         SessionCommand::List(args) => Ok(list(args)?),
         SessionCommand::Push(args) => push(client, args),
+        SessionCommand::Delete(args) => cmd_delete::run(args),
+        SessionCommand::Move(args) => cmd_move::run(args),
     }
 }
 
@@ -279,7 +297,7 @@ pub fn held(client: &Client) -> anyhow::Result<Vec<Held>> {
     let credential = cmd_auth::credential(client)?;
     let site = Config::load(&config::path())?.site()?;
     let id = site::id().context("reading the id of this site")?;
-    Ok(Site::new(client, &credential.token, &site, None)
+    Ok(Site::new(client, &credential.token, &site)
         .identified(id)
         .held()?)
 }
@@ -362,7 +380,7 @@ fn push(client: &Client, args: &PushArgs) -> Result<(), CliError> {
     };
     let credential = cmd_auth::credential(client)?;
     let site_name = config.site()?;
-    let site = Site::new(client, &credential.token, &site_name, None)
+    let site = Site::new(client, &credential.token, &site_name)
         .identified(site::id().context("reading the id of this site")?);
     if args.all {
         return dialog::run("Push sessions", || push_all(&site, chosen, args.yes));
@@ -386,7 +404,7 @@ fn push(client: &Client, args: &PushArgs) -> Result<(), CliError> {
 fn push_all(site: &Site, chosen: Vec<Found>, yes: bool) -> Result<DialogResult, DialogError> {
     let total = chosen.len();
     let sessions = dialog::count(total, "session");
-    cli::log::info(format!(
+    dialog::log::info(format!(
         "This will send {sessions} to {}. Only what the hub lacks is sent.",
         site.server()
     ))?;
@@ -401,7 +419,7 @@ fn push_all(site: &Site, chosen: Vec<Found>, yes: bool) -> Result<DialogResult, 
     });
     drop(indicator);
     for line in &failures {
-        cli::log::error(line)?;
+        dialog::log::error(line)?;
     }
     let counts = counts?;
     if counts.is_stopped {
@@ -478,6 +496,103 @@ fn send(
         }
     }
     Ok(counts)
+}
+
+/// A source and its sessions, the latest modified first. `spec` names the
+/// source as `--source` does.
+pub fn source_sessions(spec: Option<&str>) -> anyhow::Result<(Source, Vec<Session>)> {
+    let config = Config::load(&config::path())?;
+    let source = collect::resolve(&config, spec)?;
+    let sessions = sessions_of(&source)?;
+    Ok((source, sessions))
+}
+
+/// The one of `sessions` whose id starts with `prefix`, or why there is
+/// not one.
+pub fn find<'a>(sessions: &'a [Session], prefix: &str) -> Result<&'a Session, Lookup> {
+    let mut matches = sessions.iter().filter(|s| s.id.starts_with(prefix));
+    match (matches.next(), matches.next()) {
+        (Some(only), None) => Ok(only),
+        (None, _) => Err(Lookup::NoMatch),
+        (Some(first), Some(second)) => {
+            let ids = [first, second].into_iter().chain(matches);
+            let mut ids: Vec<_> = ids.map(|s| s.id.clone()).collect();
+            ids.sort();
+            Err(Lookup::TooManyMatches(ids))
+        }
+    }
+}
+
+/// Why the start of an id names no one session.
+#[derive(Debug, PartialEq)]
+pub enum Lookup {
+    NoMatch,
+    /// The ids that start with it.
+    TooManyMatches(Vec<String>),
+}
+
+impl Lookup {
+    /// What to say of the `prefix` that was looked up.
+    pub fn message(&self, prefix: &str) -> String {
+        match self {
+            Lookup::NoMatch => format!("no session matches '{prefix}'"),
+            Lookup::TooManyMatches(ids) => {
+                let ids: String = ids.iter().map(|id| format!("\n  {id}")).collect();
+                format!("more than one session matches '{prefix}'{ids}")
+            }
+        }
+    }
+}
+
+/// How many sessions a dialog lists by name. When there are more than
+/// this and one line to spare, it lists this many and counts the rest.
+const PREVIEW_SESSIONS: usize = 5;
+
+/// Print the `Sessions` step of a dialog: a line for each of `sessions`
+/// with the short form of its id and its title, and then a count of those
+/// that are not listed. Only the sessions that are listed are read for
+/// their titles.
+pub fn preview_sessions(source: &Source, all: &[Session], sessions: &[&Session]) -> io::Result<()> {
+    // Less the gutter of the dialog and a margin on the right
+    let width = Term::stderr().size().1 as usize;
+    let width = width.saturating_sub(6).max(20);
+    let listed = match sessions.len() {
+        n if n > PREVIEW_SESSIONS + 1 => PREVIEW_SESSIONS,
+        n => n,
+    };
+    let shown = sessions.get(..listed).unwrap_or(sessions);
+    let kept = summary::of(source, all, shown, "Resolving sessions");
+    let mut lines: Vec<String> = shown
+        .iter()
+        .zip(kept)
+        .map(|(session, kept)| {
+            let id = short_id(&session.id);
+            let mut rest = String::new();
+            if let Some(title) = &kept.summary.title {
+                rest.push_str(" ·");
+                for word in title.split_whitespace() {
+                    rest.push(' ');
+                    rest.push_str(word);
+                }
+            }
+            let rest = truncated(&rest, width.saturating_sub(id.chars().count()));
+            format!("{}{}", style_whole_id(id), style(rest).dim())
+        })
+        .collect();
+    if listed < sessions.len() {
+        let rest = dialog::count(sessions.len() - listed, "other session");
+        lines.push(style(rest).dim().italic().to_string());
+    }
+    dialog::step_lines("Sessions", lines)
+}
+
+/// `text` in no more than `max` characters, with `…` for what is cut.
+fn truncated(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(max.saturating_sub(1)).collect();
+    format!("{kept}…")
 }
 
 /// The sessions at `source`, the latest modified first.

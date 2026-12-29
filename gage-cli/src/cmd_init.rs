@@ -261,7 +261,7 @@ impl Outcome {
     /// Show the blocks. A run that did nothing says so.
     pub fn show(&self) -> io::Result<()> {
         if self.changes.is_empty() {
-            cli::log::step("No changes")?;
+            dialog::log::step("No changes")?;
         } else {
             // The title is what is read first, and the lines are dim.
             let changes = block("Changes", &self.changes);
@@ -270,10 +270,10 @@ impl Outcome {
             // Each line is styled by itself, since the dialog draws a bar
             // between.
             let dim: Vec<_> = lines.map(|line| style(line).dim().to_string()).collect();
-            cli::log::step(format!("{title}\n{}", dim.join("\n")))?;
+            dialog::log::step(format!("{title}\n{}", dim.join("\n")))?;
         }
         if !self.problems.is_empty() {
-            cli::log::warning(block("Problems", &self.problems))?;
+            dialog::log::warning(block("Problems", &self.problems))?;
         }
         Ok(())
     }
@@ -484,7 +484,7 @@ fn welcome(yes: bool) -> Result<(), DialogError> {
         .lines()
         .map(|line| style(line).bold().to_string())
         .collect();
-    cli::log::info(format!("{welcome}\n\n{}", privacy.join("\n")))?;
+    dialog::log::info(format!("{welcome}\n\n{}", privacy.join("\n")))?;
     dialog::confirm_prompt(yes, "Continue?", true)
 }
 
@@ -611,7 +611,7 @@ fn show_state(
     if has_tray {
         rows.push(setting("Tray", tray_said(tray_app::is_installed())));
     }
-    cli::log::info(block("Settings", &rows))
+    dialog::log::info(block("Settings", &rows))
 }
 
 /// Whether Gage is in the tray, as the user reads it.
@@ -704,7 +704,7 @@ fn confirm_stopping_hub() -> Result<(), DialogError> {
 /// What a user is told before the hub of this computer is stopped, which
 /// `sites` computers joined.
 fn stopping_hub(sites: usize) -> String {
-    let stops = "You are about to stop the hub on this computer.";
+    let stops = dialog::about_to("stop the hub on this computer");
     let kept = "Session data on this computer will NOT be deleted.";
     match sites {
         0 => format!("{stops}\n\n{kept}"),
@@ -751,8 +751,8 @@ fn leave(hub: Option<HubName>) -> Result<DialogResult, DialogError> {
     outcome.changes.push(format!("Left hub {hub}"));
     if is_told.is_err() {
         outcome.problems.push(
-            "The hub was not told. It still lists this computer. Use 'gage hub remove' there to \
-             remove it."
+            "The hub was not told. It still lists this computer. Use 'gage hub remove' there \
+             to remove it."
                 .to_string(),
         );
     }
@@ -769,9 +769,9 @@ pub fn labels(agents: &[Agent]) -> String {
 /// Ask for a ticket and join its hub. Returns the start of the id of the
 /// hub. A ticket that does not work is asked for again, with what to do on
 /// the hub computer, so nothing has to be run again here.
-fn ask_ticket_and_join() -> Result<String, DialogError> {
+pub fn ask_ticket_and_join() -> Result<String, DialogError> {
     let command = style("gage hub invite").cyan();
-    cli::log::info(format!(
+    dialog::log::info(format!(
         "You need a ticket to join a hub.\n\nTo get a ticket, run this command on the hub \
          computer:\n\n  {command}"
     ))?;

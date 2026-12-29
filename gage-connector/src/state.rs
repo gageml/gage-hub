@@ -27,6 +27,10 @@ pub enum Phase {
     },
     /// The hub cannot be reached. It is tried again.
     Offline,
+    /// The connector was at something and has not gone on for a while. It
+    /// ends itself when that lasts, so that what keeps it running starts it
+    /// again.
+    NotResponding,
     Stopped,
     /// It cannot go on until the user corrects what `reason` says.
     Failed {

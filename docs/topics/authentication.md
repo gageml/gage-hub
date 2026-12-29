@@ -84,4 +84,8 @@ A computer that joined also gets a token, and sends it with each request as this
 computer does.
 
 `gage hub remove` on the hub's computer, or `gage leave` on the other one, makes
-the hub stop answering that computer. Its token stops working too.
+the hub stop answering that computer. Its token stops working too. The sessions
+that the computer sent stay on the hub unless you ask for them to be deleted.
+
+A site is one computer. The hub refuses a ticket from a computer that says it is
+a site that another computer already joined as.

@@ -129,6 +129,7 @@ pub fn sentence(text: &str) -> String {
 fn handle_result(result: Result<DialogResult, DialogError>) -> Result<(), CliError> {
     match result {
         Ok(DialogResult::Message(msg)) => {
+            let msg = wrap_text(&Term::stderr(), &msg);
             cli::outro(style(msg).green().bright()).unwrap();
             Ok(())
         }
@@ -141,7 +142,7 @@ fn handle_result(result: Result<DialogResult, DialogError>) -> Result<(), CliErr
             Ok(())
         }
         Err(DialogError::Failed(msg)) => {
-            cli::outro_cancel(msg).unwrap();
+            cli::outro_cancel(wrap_text(&Term::stderr(), &msg)).unwrap();
             Err(CliError::exit(1))
         }
         Err(DialogError::Other(e)) => {
@@ -152,6 +153,7 @@ fn handle_result(result: Result<DialogResult, DialogError>) -> Result<(), CliErr
                 .join("\n");
             cli::log::error(wrapped).unwrap();
             if let Some(guidance) = gage_connector::error::guidance(&e) {
+                let guidance = wrap_text(&Term::stderr(), guidance);
                 cli::log::remark(style(guidance).dim()).unwrap();
             }
             cli::outro_cancel("Canceled due to errors").unwrap();
@@ -235,6 +237,65 @@ fn confirm_on(
     Ok(())
 }
 
+/// The first line of a dialog that stops, removes or leaves something:
+/// `You are about to <what>.` Every such dialog starts with it, so that
+/// they all read alike. `what` is as in `leave hub 95955962bb (ada@box)`.
+pub fn about_to(what: impl std::fmt::Display) -> String {
+    format!("You are about to {what}.")
+}
+
+/// What the user types to agree to a deletion.
+pub const AGREEMENT: &str = "I AGREE";
+
+/// Have the user type [`AGREEMENT`] before sessions are deleted from a
+/// hub; `yes` skips it. Every such deletion asks this, and in these words.
+/// Anything else is asked for again, and Esc cancels the dialog. It cannot
+/// be typed when stdin is not a terminal, and the failure names the flag
+/// that skips it.
+pub fn agree(yes: bool) -> Result<(), DialogError> {
+    if yes {
+        return Ok(());
+    }
+    if !io::stdin().is_terminal() {
+        return Err(DialogError::Failed(NOT_A_TERMINAL.to_string()));
+    }
+    let _: String = cli::input(format!("Type {AGREEMENT} to confirm"))
+        .validate(|typed: &String| match is_agreement(typed) {
+            true => Ok(()),
+            false => Err(format!("Type {AGREEMENT}, or press Esc to cancel")),
+        })
+        .interact()?;
+    Ok(())
+}
+
+/// Whether to delete sessions from a hub, which is never done unless the
+/// user asks for it and then types [`AGREEMENT`].
+///
+/// `delete` is whether the command was given the option that asks for it.
+/// Without it the user is asked `question`, with No selected. `yes` skips
+/// what is asked: the question, whose answer is then No, and the typing.
+pub fn confirm_delete(yes: bool, delete: bool, question: &str) -> Result<bool, DialogError> {
+    let is_wanted = match (delete, yes) {
+        (true, _) => true,
+        (false, true) => false,
+        (false, false) => {
+            if !io::stdin().is_terminal() {
+                return Err(DialogError::Failed(NOT_A_TERMINAL.to_string()));
+            }
+            cli::confirm(question).initial_value(false).interact()?
+        }
+    };
+    if is_wanted {
+        agree(yes)?;
+    }
+    Ok(is_wanted)
+}
+
+/// Whether `typed` is the agreement, as it is written.
+fn is_agreement(typed: &str) -> bool {
+    typed.trim() == AGREEMENT
+}
+
 /// The failure of a confirmation prompt opened without a terminal.
 pub const NOT_A_TERMINAL: &str = "stdin is not a terminal; include --yes to run this command";
 
@@ -242,14 +303,30 @@ pub const NOT_A_TERMINAL: &str = "stdin is not a terminal; include --yes to run 
 /// regardless of terminal width, subject to a 40-column floor and the
 /// 4-column cliclack gutter. `term` must be the stream the wrapped text
 /// is ultimately written to, so the width matches that stream's size.
+///
+/// A line is broken only between words. A word that is longer than the
+/// width stays whole, since a break would end up in what the user copies:
+/// a ticket, an address, or a path.
 pub fn wrap_text(term: &Term, text: &str) -> String {
     let width = term.size().1 as usize;
-    let width = width.saturating_sub(4).clamp(40, 79);
-    textwrap::fill(text, width)
+    wrap_to(text, width.saturating_sub(4).clamp(40, 79))
+}
+
+fn wrap_to(text: &str, width: usize) -> String {
+    // A word is what is between spaces, and is not broken at a hyphen or
+    // any other mark in it.
+    let options = textwrap::Options::new(width)
+        .break_words(false)
+        .word_separator(textwrap::WordSeparator::AsciiSpace)
+        .word_splitter(textwrap::WordSplitter::NoHyphenation);
+    textwrap::fill(text, options)
 }
 
 /// The log lines of a dialog, with long text wrapped to the dialog's
 /// width so that no line runs past the gutter.
+///
+/// Every line of a dialog goes through here. A test fails when another
+/// file writes one with `cliclack` itself, which does not wrap.
 pub mod log {
     use std::io;
 
@@ -295,6 +372,111 @@ mod tests {
     fn yes_skips_the_confirmation_without_a_terminal() {
         assert!(matches!(confirm_prompt(true, "Continue?", false), Ok(())));
         assert!(matches!(confirm_irreversible(true), Ok(())));
+        assert!(matches!(agree(true), Ok(())));
+        // Sessions are deleted only when that was asked for.
+        assert!(matches!(confirm_delete(true, false, "Delete?"), Ok(false)));
+        assert!(matches!(confirm_delete(true, true, "Delete?"), Ok(true)));
+    }
+
+    /// The Rust files under `dir`.
+    fn source_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.extend(source_files(&path));
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    /// A line that `cliclack` writes itself is not wrapped, and runs past
+    /// the gutter of the dialog in a terminal that is narrower than it.
+    #[test]
+    fn no_other_file_writes_a_dialog_line_without_wrapping_it() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let files = source_files(&src);
+        // Made of parts, so that this file does not have them itself.
+        let unwrapped = [
+            ["cli", "::log::"].concat(),
+            ["cliclack", "::log::"].concat(),
+        ];
+        let mut found = Vec::new();
+        for file in files.iter().filter(|file| !file.ends_with("dialog.rs")) {
+            let text = std::fs::read_to_string(file).unwrap();
+            for (number, line) in text.lines().enumerate() {
+                let line = line.replace("dialog::log::", "");
+                if unwrapped.iter().any(|call| line.contains(call.as_str())) {
+                    found.push(format!("{}:{}", file.display(), number + 1));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "use crate::dialog::log, which wraps, in place of cliclack's log at: {found:?}"
+        );
+    }
+
+    /// The words that the dialogs share are written once, here, so that
+    /// no dialog has its own.
+    #[test]
+    fn no_other_file_has_its_own_words_for_what_the_dialogs_share() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // Made of parts, so that this test does not have them itself.
+        let shared = [
+            (["You are ", "about to"].concat(), "dialog::about_to"),
+            (
+                ["I ", "AGREE"].concat(),
+                "dialog::agree or dialog::AGREEMENT",
+            ),
+            (
+                ["cannot be ", "undone"].concat(),
+                "dialog::confirm_irreversible",
+            ),
+        ];
+        let mut found = Vec::new();
+        for file in source_files(&src) {
+            if file.ends_with("dialog.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).unwrap();
+            for (number, line) in text.lines().enumerate() {
+                for (words, instead) in &shared {
+                    if line.contains(words.as_str()) {
+                        let at = format!("{}:{}", file.display(), number + 1);
+                        found.push(format!("{at} has {words:?}: use {instead}"));
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "{found:#?}");
+    }
+
+    #[test]
+    fn text_is_wrapped_between_words_and_a_long_word_stays_whole() {
+        let ticket = format!("gage-{}", "aB3-_/+=".repeat(40));
+        let text = format!(
+            "Paste this ticket on the other computer:\n\n{ticket}\n\nThen wait for it to join, which can take a little while."
+        );
+        let wrapped = wrap_to(&text, 40);
+        // The ticket is on one line, as it was given.
+        assert!(wrapped.lines().any(|line| line == ticket), "{wrapped}");
+        // The rest is no wider than asked.
+        for line in wrapped.lines().filter(|line| *line != ticket) {
+            assert!(line.chars().count() <= 40, "{line}");
+        }
+        assert!(wrapped.contains("can take\na little while."), "{wrapped}");
+    }
+
+    #[test]
+    fn only_the_exact_words_agree() {
+        assert!(is_agreement("I AGREE"));
+        assert!(is_agreement(" I AGREE\n"));
+        for typed in ["", "y", "yes", "i agree", "I AGREEE", "I AGREE not"] {
+            assert!(!is_agreement(typed), "{typed:?}");
+        }
     }
 
     #[test]

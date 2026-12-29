@@ -29,8 +29,10 @@ pub fn run(yes: bool) -> Result<(), CliError> {
 fn uninstall(yes: bool) -> Result<DialogResult, DialogError> {
     if !yes {
         dialog::log::warning(format!(
-            "You are about to stop Gage, remove it from your coding agents, and remove the \
-             program.\n\nSettings and session data in {} will NOT be deleted.",
+            "{}\n\nSettings and session data in {} will NOT be deleted.",
+            dialog::about_to(
+                "stop Gage, remove it from your coding agents, and remove the program"
+            ),
             shown(&site::gage_home())
         ))?;
     }

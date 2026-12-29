@@ -66,8 +66,11 @@ To set the default, name the source:
 gage source default codex
 ```
 
-Gage shows the source and asks you to confirm. Use `--yes` to skip the
-question. The source is a name from `gage source list` or `SCHEME:PATH`.
+```text
+Default source is now codex
+```
+
+The source is a name from `gage source list` or `SCHEME:PATH`.
 
 The default is saved as `source.default` in the config. For a name from the
 config, Gage saves the directory the name has now. If you change the name

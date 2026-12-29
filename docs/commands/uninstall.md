@@ -46,7 +46,7 @@ If the hub or a connector runs in a terminal, `gage uninstall` asks you to stop
 it there first.
 
 If the hub can't be reached, this computer is uninstalled anyway, and the
-command says that the hub still lists it. Run [`gage hub remove`](hub) on the
-hub's computer in that case.
+command says that the hub still lists it. Run
+[`gage hub remove`](hub#gage-hub-remove) on the hub's computer in that case.
 
 To set Gage up again, [install](../install) it and run [`gage init`](init).

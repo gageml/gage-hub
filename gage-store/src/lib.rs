@@ -51,12 +51,6 @@ const MAX_AUTH: usize = 16 * 1024;
 /// user are in memory at once.
 const MAX_ATTRS: usize = 64 * 1024;
 
-/// The time of the user's last deletion of their data, in UNIX milliseconds,
-/// or 0 when there was none. The list of sessions has it. A client sends the
-/// one it knows of with what it writes, and is refused when there was a later
-/// one, so that it does not send again what the user deleted.
-pub const DELETION: &str = "gage-deletion";
-
 /// The site that a computer names itself as in a request, so that the
 /// server knows which it is before it sent a session and after it was
 /// given another name. The value is a Display String of RFC 9651, which
@@ -140,9 +134,9 @@ impl Store {
 
     /// Keep a session whole, in place of what there was of it.
     pub fn keep(&self, user: &User, id: &str, attrs: &Attrs, content: &[u8]) -> Result<(), Error> {
-        self.sessions.put(user, id, attrs, true, None)?;
+        self.sessions.put(user, id, attrs, true)?;
         let name = (attrs.session_type.as_str(), id);
-        self.sessions.append(user, name, 0, None, content, None)?;
+        self.sessions.append(user, name, 0, None, content)?;
         Ok(())
     }
 
@@ -220,6 +214,20 @@ impl Store {
     /// A session's content from its byte `start` on.
     pub fn content_from(&self, user_id: u64, session: &Held, start: u64) -> Result<Content, Error> {
         self.sessions.content_from(user_id, session, start)
+    }
+
+    /// Delete every session of `site`, and say how many there were.
+    pub fn delete_site(&self, user: &User, site: &sessions::SiteRef) -> Result<usize, Error> {
+        let deleted = self.sessions.delete_site(user.id, site)?;
+        if deleted > 0 {
+            info!(
+                user = user.login,
+                site = site.name,
+                deleted,
+                "deleted the sessions of a site"
+            );
+        }
+        Ok(deleted)
     }
 
     /// The ids of the users whose sessions changed since the last call,
@@ -424,28 +432,8 @@ async fn list_sessions(
     State(store): State<Arc<Store>>,
     Extension(user): Extension<User>,
 ) -> Result<impl IntoResponse, Response> {
-    let (deletion, held) = blocking(move || {
-        // Read first. A deletion that comes in between is then one that the
-        // client does not know of.
-        let deletion = store.sessions.last_deletion(user.id)?;
-        Ok((deletion, store.sessions(&user)?))
-    })
-    .await?;
-    let deletion = [(DELETION, deletion.to_string())];
-    Ok((encoding::ACCEPTED, deletion, Json(held)))
-}
-
-/// The last deletion that the client says it knows of.
-fn known_deletion(headers: &HeaderMap) -> Result<Option<u64>, Response> {
-    let Some(value) = headers.get(DELETION) else {
-        return Ok(None);
-    };
-    let time = value.to_str().ok().and_then(|text| text.parse().ok());
-    time.map(Some).ok_or_else(|| {
-        let reason = "the time of the last deletion is not a number";
-        warn!(reason, "invalid request");
-        (StatusCode::BAD_REQUEST, reason).into_response()
-    })
+    let held = blocking(move || store.sessions(&user)).await?;
+    Ok((encoding::ACCEPTED, Json(held)))
 }
 
 async fn put_session(
@@ -453,18 +441,14 @@ async fn put_session(
     UrlPath((session_type, id)): UrlPath<(String, String)>,
     Query(query): Query<PutSession>,
     Extension(user): Extension<User>,
-    headers: HeaderMap,
     Json(attrs): Json<Attrs>,
 ) -> Result<StatusCode, Response> {
-    let deletion = known_deletion(&headers)?;
     if session_type != attrs.session_type {
         let reason = "the address and the attributes name different session types";
         return Err((StatusCode::BAD_REQUEST, reason).into_response());
     }
     blocking(move || {
-        store
-            .sessions
-            .put(&user, &id, &attrs, query.restart, deletion)?;
+        store.sessions.put(&user, &id, &attrs, query.restart)?;
         info!(
             site = attrs.site,
             id,
@@ -488,7 +472,6 @@ async fn append_content(
         warn!(id, "content has an unknown encoding");
         return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, encoding::ACCEPTED).into_response());
     };
-    let deletion = known_deletion(request.headers())?;
     let upload = Arc::clone(&store.uploads)
         .acquire_owned()
         .await
@@ -512,7 +495,6 @@ async fn append_content(
             query.offset,
             query.cursor,
             &bytes,
-            deletion,
         )?;
         store.uploaded.fetch_add(1, Ordering::Relaxed);
         debug!(
@@ -541,10 +523,6 @@ async fn blocking<T: Send + 'static>(
             (StatusCode::BAD_REQUEST, reason).into_response()
         }
         Error::NotFound => StatusCode::NOT_FOUND.into_response(),
-        Error::Deleted => {
-            info!("refused: the client does not know that the user deleted their data");
-            StatusCode::PRECONDITION_FAILED.into_response()
-        }
         Error::TooLarge => {
             warn!("content is too large once decoded");
             StatusCode::PAYLOAD_TOO_LARGE.into_response()

@@ -595,7 +595,7 @@ mod tests {
         };
         let server = FakeServer::start();
         let client = server.client();
-        let site = Site::new(&client, TOKEN, "box", None);
+        let site = Site::new(&client, TOKEN, "box");
         let mut held = None;
         let session = source.sessions().unwrap().remove(0);
         site.push(&source, &session, &mut held).unwrap();

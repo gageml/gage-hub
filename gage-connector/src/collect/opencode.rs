@@ -347,7 +347,7 @@ mod tests {
 
         let server = FakeServer::start();
         let client = server.client();
-        let site = Site::new(&client, TOKEN, "box", None);
+        let site = Site::new(&client, TOKEN, "box");
         site.push(&source, &session, &mut None).unwrap();
         let sent = String::from_utf8(server.content("opencode", "ses_1").unwrap()).unwrap();
         assert!(sent.contains("some words"), "{sent}");

@@ -17,6 +17,8 @@ use gage_connector::credential::{self, Credential};
 use gage_connector::error::guided;
 use gage_connector::run::Shows;
 use gage_connector::site;
+use gage_connector::state::Phase;
+use gage_hub::sites::{Removed, Site, SiteRef, Standing};
 use gage_hub::{Hub, Status};
 
 use crate::checks::{Level, Report, tone};
@@ -30,7 +32,7 @@ use crate::link;
 use crate::relay_login;
 use crate::service::{self, State};
 use crate::stop;
-use crate::table::{self, StatusLine, StatusRow, format_size};
+use crate::table::{self, StatusLine, StatusRow, format_elapsed, format_size};
 
 #[derive(Subcommand)]
 pub enum HubCommand {
@@ -82,16 +84,19 @@ pub enum HubCommand {
         address: Vec<SocketAddr>,
     },
 
-    /// List the computers that joined the hub
+    /// List the sites of the hub
+    ///
+    /// A site is a computer whose sessions the hub has. Shows for each
+    /// whether it joined, how many sessions the hub has of it, and what
+    /// its connector last said.
     Sites,
 
-    /// Remove a computer that joined the hub
+    /// Remove a site from the hub
     ///
-    /// The hub no longer answers it. The sessions that it sent stay.
-    Remove {
-        /// Start of the key of the computer, as 'gage hub sites' shows it
-        key: String,
-    },
+    /// The hub no longer answers the computer of the site, which can join
+    /// again with a new ticket. The sessions that the hub has of the site
+    /// stay, unless you use --delete.
+    Remove(RemoveArgs),
 
     /// Use the relay of gage.io, so that computers reach the hub anywhere
     ///
@@ -146,6 +151,21 @@ pub struct InstallArgs {
 
 #[derive(Args)]
 pub struct YesArgs {
+    /// Skip confirmation
+    #[arg(short, long)]
+    yes: bool,
+}
+
+#[derive(Args)]
+pub struct RemoveArgs {
+    /// Name of the site, or the start of its id, as 'gage hub sites' shows
+    /// them
+    site: String,
+
+    /// Delete the sessions that the hub has of the site
+    #[arg(long)]
+    delete: bool,
+
     /// Skip confirmation
     #[arg(short, long)]
     yes: bool,
@@ -211,7 +231,7 @@ pub fn run(command: &HubCommand, version: &str) -> Result<(), CliError> {
         HubCommand::Status => status(),
         HubCommand::Invite { address } => invite(address),
         HubCommand::Sites => Ok(sites()?),
-        HubCommand::Remove { key } => Ok(remove(key)?),
+        HubCommand::Remove(args) => remove(args),
         HubCommand::Relay { command } => match command {
             RelayCommand::Login { server } => relay_login(server),
             RelayCommand::Logout => Ok(relay_logout()?),
@@ -265,44 +285,177 @@ fn keep_own_site(root: &Path, config: &Config, has_connector: bool) -> anyhow::R
     gage_hub::net::keep_own_site(root, site.as_ref()).context("keeping the site of the hub")
 }
 
+/// How much of the id of a site a list shows, which is enough to tell
+/// one from another.
+fn short_site(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
+}
+
+/// The sites of the hub of this computer. A computer with no hub has none.
+fn hub_sites(root: &Path) -> anyhow::Result<Vec<Site>> {
+    if !root.is_dir() {
+        return Ok(Vec::new());
+    }
+    gage_hub::sites::list_at(root).context("reading the sites of the hub")
+}
+
 fn sites() -> anyhow::Result<()> {
-    let joined = gage_hub::net::joined(&root()).context("reading the computers that joined")?;
-    // The computer of the hub is a site as the others are, and is first.
-    let own = gage_hub::net::own_site(&root()).map(|site| {
-        [
-            site.name,
-            THIS_HUB.to_string(),
-            site.site_id.unwrap_or_default(),
-        ]
-    });
-    let rows = joined.iter().map(|joined| {
-        let site = joined.site_id.clone().unwrap_or_default();
-        [joined.name.clone(), short(&joined.key).to_string(), site]
-    });
-    let rows: Vec<_> = own.into_iter().chain(rows).collect();
-    if rows.is_empty() {
-        println!("No joined sites");
+    let sites = hub_sites(&root())?;
+    if sites.is_empty() {
+        println!("No sites");
         return Ok(());
     }
-    table::print_names(["Name", "Key", "Site"], rows);
+    let rows = sites.iter().map(|site| {
+        let joined = match site.standing {
+            Standing::Hub => THIS_HUB,
+            Standing::Joined => "yes",
+            Standing::NotJoined => "no",
+        };
+        let report = site.report.as_ref();
+        let seen = report
+            .map(|report| format_elapsed(SystemTime::UNIX_EPOCH + Duration::from_secs(report.at)));
+        let version = report.map(|report| report.version.clone());
+        // What a connector of a later Gage is at may not be known here.
+        let state =
+            report.map(
+                |report| match serde_json::from_value::<Phase>(report.phase.clone()) {
+                    Ok(phase) => cmd_connector::copying(&phase).0,
+                    Err(_) => "Unknown".to_string(),
+                },
+            );
+        [
+            site.site.name.clone(),
+            short_site(&site.site.id).to_string(),
+            joined.to_string(),
+            site.sessions.to_string(),
+            seen.unwrap_or_default(),
+            version.unwrap_or_default(),
+            state.unwrap_or_default(),
+        ]
+    });
+    table::print_names(
+        [
+            "Name",
+            "Site",
+            "Joined",
+            "Sessions",
+            "Last seen",
+            "Version",
+            "Connector",
+        ],
+        rows.collect(),
+    );
     Ok(())
 }
 
-fn remove(key: &str) -> anyhow::Result<()> {
-    let removed = gage_hub::net::remove(&root(), key).context("removing the computer")?;
-    let Some(removed) = removed else {
-        return Err(guided(
-            format!("no one computer has a key starting with {key}"),
-            "Use 'gage hub sites' to list the keys.",
-        ));
+/// The one of `sites` that `named` is: the site of that name, or the one
+/// whose id starts with it.
+fn site_named<'a>(sites: &'a [Site], named: &str) -> anyhow::Result<&'a Site> {
+    let is_named = |site: &&Site| {
+        site.site.name == named || (!site.site.id.is_empty() && site.site.id.starts_with(named))
     };
-    println!("Removed {} ({})", removed.name, short(&removed.key));
-    // The relay no longer serves it either. A hub that runs says so again
-    // in a while, when the server did not answer now.
-    if let Err(e) = gage_hub::account::tell(&root()) {
-        eprintln!("The relay server was not told: {e}");
+    let mut found = sites.iter().filter(is_named);
+    match (found.next(), found.next()) {
+        (Some(site), None) => Ok(site),
+        (None, _) => Err(guided(
+            format!("no site '{named}'"),
+            "Use 'gage hub sites' to list the sites.",
+        )),
+        (Some(_), Some(_)) => Err(guided(
+            format!("more than one site is '{named}'"),
+            "Give the start of the id of the site, as 'gage hub sites' shows it.",
+        )),
+    }
+}
+
+fn remove(args: &RemoveArgs) -> Result<(), CliError> {
+    let root = root();
+    let sites = hub_sites(&root)?;
+    let site = site_named(&sites, &args.site)?;
+    if site.standing == Standing::Hub {
+        return Err(anyhow::anyhow!("cannot remove hub site {}", site.site.name).into());
+    }
+    let is_joined = site.standing == Standing::Joined;
+    let name = &site.site.name;
+    dialog::run("Remove site", || {
+        if !args.yes {
+            let named = match short_site(&site.site.id) {
+                "" => name.clone(),
+                id => format!("{id} ({name})"),
+            };
+            dialog::log::warning(dialog::about_to(format!("remove site {named}")))?;
+        }
+        let question = "Do you want to delete site sessions?";
+        if !dialog::confirm_delete(args.yes, args.delete, question)? {
+            if !is_joined {
+                return Ok(format!("Site {name} has not joined. Nothing was removed").into());
+            }
+            gage_hub::sites::forget(&root, &site.site).context("removing the site")?;
+            tell_relay(&root)?;
+            return Ok(format!("Removed site {name}").into());
+        }
+        let spinner = cli::spinner();
+        spinner.start("Deleting sessions");
+        let removed = remove_site(&root, &site.site);
+        spinner.clear();
+        let removed = removed?;
+        tell_relay(&root)?;
+        Ok(format!(
+            "Removed site {name} and deleted {}",
+            dialog::count(removed.sessions, "session")
+        )
+        .into())
+    })
+}
+
+/// Tell the server of the relay that the hub has a computer no longer, so
+/// that the relay serves it no longer. A hub that runs says so again in a
+/// while, when the server did not answer now.
+fn tell_relay(root: &Path) -> io::Result<()> {
+    if let Err(e) = gage_hub::account::tell(root) {
+        dialog::log::warning(format!("The relay server was not told: {e}"))?;
     }
     Ok(())
+}
+
+/// How long a hub has to delete the sessions of a site.
+const REMOVE_TIME: Duration = Duration::from_secs(120);
+
+/// Remove `site` from the hub under `root`, with its sessions. A hub that
+/// runs is asked to, so that it brings its index up to date. Otherwise the
+/// files are removed here, and the hub finds that when it starts.
+fn remove_site(root: &Path, site: &SiteRef) -> anyhow::Result<Removed> {
+    if !answers(root) {
+        return gage_hub::sites::remove_at(root, site).context("removing the site");
+    }
+    let url = format!("http://{}", listening(root));
+    let credential = cmd_auth::load()?
+        .filter(|credential| credential.server == url)
+        .ok_or_else(|| gage_connector::client::not_logged_in(&url))?;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(REMOVE_TIME))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut answer = agent
+        .delete(format!("{url}/v1{}", gage_hub::sites::SITES))
+        .query("id", &site.id)
+        .query("name", &site.name)
+        .header("Authorization", format!("Bearer {}", credential.token))
+        .call()
+        .context("the hub did not answer")?;
+    match answer.status().as_u16() {
+        200 => Ok(answer
+            .body_mut()
+            .read_json()
+            .context("reading what the hub removed")?),
+        // A hub that runs as an earlier Gage does not remove a site.
+        404 => Err(guided(
+            "the hub that runs does not remove sites",
+            "Use 'gage hub restart' to run it as this program.",
+        )),
+        status => bail!("the hub answered {status}"),
+    }
 }
 
 /// What to say when the server of the relay did not do what was asked.
@@ -432,9 +585,9 @@ fn invite(addresses: &[SocketAddr]) -> Result<(), CliError> {
         let made = ticket(&root, addresses);
         spinner.clear();
         let ticket = made?;
-        // The ticket is on a line of its own, so that it can be copied. It
-        // is not wrapped, since a break would end up in what is copied.
-        cli::log::info(format!(
+        // The ticket is on a line of its own, so that it can be copied. A
+        // dialog line breaks only between words, so the ticket stays whole.
+        dialog::log::info(format!(
             "Paste this ticket on the other computer within {minutes} minutes:\n\n{}",
             ticket.encode()
         ))?;
@@ -446,18 +599,14 @@ fn invite(addresses: &[SocketAddr]) -> Result<(), CliError> {
 /// up the relay of gage.io when it may not.
 fn ask_network() -> Result<(), DialogError> {
     let is_always_near = cli::select(NETWORK_QUESTION)
-        .item(true, "Yes", "It reaches the hub directly")
-        .item(
-            false,
-            "No, or not sure",
-            "It reaches the hub through the gage.io relay, from anywhere",
-        )
+        .item(true, "Yes", "")
+        .item(false, "No or unsure", "")
         .interact()?;
     if is_always_near {
         return Ok(());
     }
     let (text, is_applied) = use_relay(gage_hub::account::SERVER)?;
-    cli::log::success(text)?;
+    dialog::log::success(text)?;
     if !is_applied {
         return Err(DialogError::Failed(
             "Restart the hub where it runs, and run 'gage hub invite' again.".to_string(),
@@ -595,7 +744,7 @@ fn install(args: &InstallArgs) -> Result<(), CliError> {
             return Err(in_terminal().into());
         }
         if !args.yes {
-            cli::log::info("This will install the Gage hub as a service.")?;
+            dialog::log::info("This will install the Gage hub as a service.")?;
         }
         dialog::confirm_prompt(args.yes, "Continue?", true)?;
         // The service is started with no options, so it reads what was
@@ -611,7 +760,7 @@ fn install(args: &InstallArgs) -> Result<(), CliError> {
         let program = env::current_exe().context("finding this program")?;
         service::HUB.install(&program)?;
         if let Some(hint) = service::linger_hint("The hub") {
-            cli::log::info(hint)?;
+            dialog::log::info(hint)?;
         }
         // One that ran was the program as it was before.
         if state == State::Running {
@@ -632,7 +781,7 @@ fn uninstall(yes: bool) -> Result<(), CliError> {
                 "This will uninstall the Gage hub service. Your sessions in {} are not deleted.",
                 root().display()
             );
-            cli::log::info(dialog::wrap_text(&console::Term::stdout(), &text))?;
+            dialog::log::info(text)?;
         }
         dialog::confirm_prompt(yes, "Continue?", false)?;
         service::HUB.uninstall()?;

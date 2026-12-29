@@ -57,6 +57,15 @@ impl Held {
     }
 }
 
+/// What a connector tells the hub of how it stands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    /// The version of the program that the connector runs as.
+    pub version: String,
+    /// What the connector is at.
+    pub phase: crate::state::Phase,
+}
+
 /// How much of a session's content the server has.
 #[derive(Serialize, Deserialize)]
 pub struct Size {

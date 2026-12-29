@@ -15,10 +15,12 @@ mod checks;
 mod cmd_auth;
 mod cmd_config;
 mod cmd_connector;
+mod cmd_delete;
 mod cmd_hub;
 mod cmd_init;
 mod cmd_join;
 mod cmd_mcp;
+mod cmd_move;
 mod cmd_query;
 mod cmd_sessions;
 mod cmd_source;
@@ -42,6 +44,7 @@ mod summary;
 mod table;
 mod tray;
 mod tray_app;
+mod upgrade;
 #[cfg(windows)]
 mod windows_program;
 
@@ -146,15 +149,33 @@ enum Command {
     /// on the hub's computer shows the ticket. A ticket is good once, and
     /// for ten minutes. 'gage init' asks for the ticket and sets up the rest.
     Join {
-        /// The ticket that 'gage hub invite' made
-        ticket: String,
+        /// The ticket that 'gage hub invite' made [default: asked for]
+        ticket: Option<String>,
     },
 
     /// Leave the hub that this computer joined
     ///
     /// This computer no longer uses the hub. The sessions that it sent
-    /// stay there.
-    Leave,
+    /// stay there, unless you use --delete.
+    Leave {
+        /// Have the hub delete the sessions of this site
+        #[arg(long)]
+        delete: bool,
+
+        /// Skip confirmation
+        #[arg(short, long)]
+        yes: bool,
+    },
+
+    /// Upgrade Gage
+    ///
+    /// Downloads a release from GitHub, checks it, and installs it in place
+    /// of this program. Your settings and session data stay. Gage then asks
+    /// before it restarts what runs in the background.
+    Upgrade {
+        /// Version to install [default: latest]
+        version: Option<String>,
+    },
 
     /// Uninstall Gage
     ///
@@ -208,13 +229,14 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Init(args) => return cmd_init::run(args),
         Command::Installed => return cmd_init::installed(VERSION),
         Command::Uninstall { yes } => return cmd_uninstall::run(*yes),
+        Command::Upgrade { version } => return upgrade::run(version.as_deref(), VERSION),
         Command::Tray { command } => return Ok(cmd_tray::run(command)?),
         // What runs a hub does not ask one.
         Command::Hub { command } => return cmd_hub::run(command, VERSION),
         Command::Source { command } => return cmd_source::run(command),
         Command::Config(args) => return cmd_config::run(args),
-        Command::Join { ticket } => return cmd_join::run(ticket),
-        Command::Leave => return cmd_join::leave(),
+        Command::Join { ticket } => return cmd_join::run(ticket.as_deref()),
+        Command::Leave { delete, yes } => return cmd_join::leave(*delete, *yes),
         command => command,
     };
     // A computer that joined a hub has it at an address of its own, for as
@@ -240,12 +262,13 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Init(_)
         | Command::Installed
         | Command::Uninstall { .. }
+        | Command::Upgrade { .. }
         | Command::Tray { .. }
         | Command::Hub { .. }
         | Command::Source { .. }
         | Command::Config(_)
         | Command::Join { .. }
-        | Command::Leave => Ok(()),
+        | Command::Leave { .. } => Ok(()),
     };
     // A hub that a computer joined issues it no token again when it starts,
     // so what the error of a hub on this computer advises is of no use.

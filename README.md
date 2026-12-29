@@ -278,28 +278,5 @@ Run `gage hub relay logout` at any time to stop using the relay.
 
 ## Commands
 
-| Command                                       | What it does                                                                     |
-| --------------------------------------------- | -------------------------------------------------------------------------------- |
-| `gage init`                                   | Set Gage up: start a hub here or join one, choose agents, and start copying      |
-| `gage join <ticket>`                          | Join a hub on another computer with a ticket, without the questions              |
-| `gage status`                                 | Show how this computer stands                                                    |
-| `gage hub start`, `stop`, `restart`           | Start, stop, and restart it. `start --foreground` runs it in the terminal        |
-| `gage hub status`                             | Show whether the hub runs, where it is reached, and what it keeps                |
-| `gage hub invite`                             | Make a ticket for another computer                                               |
-| `gage hub sites`                              | List the computers that joined                                                   |
-| `gage hub remove <key>`                       | Remove one. Its sessions stay                                                    |
-| `gage hub relay login`, `logout`              | Use the relay of gage.io, or use it no longer                                    |
-| `gage hub install`, `uninstall`               | Install the hub to run in the background, or remove it                           |
-| `gage connector …`                            | Install, start, stop, restart, pause, and resume the connector                   |
-| `gage mcp install`, `uninstall`               | Give the hub to your agents, or take it from them                                |
-| `gage mcp status`                             | Show whether each agent has the hub and can query it                             |
-| `gage query`                                  | Run SQL over your sessions                                                       |
-| `gage session list`, `push`, `delete`, `move` | List sessions, send them to the hub, delete them, or move one to another project |
-| `gage source list`, `status`                  | List the session sources of this computer, and show how each stands              |
-| `gage source default [name]`                  | Show the default source, or set it                                               |
-| `gage config list`, `get`, `set`, `edit`      | Show and change the configuration                                                |
-| `gage auth status`, `logout`                  | Show which hub this computer is connected to, or disconnect from it              |
-| `gage upgrade [version]`                      | Install a newer release in place of this one                                     |
-| `gage uninstall`                              | Remove Gage from this computer                                                   |
-
-`gage --help` lists the rest.
+`gage --help` lists the commands, and `gage <command> --help` says what each one
+takes. The [command pages](docs/commands) in the docs describe each one in full.

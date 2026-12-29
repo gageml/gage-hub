@@ -34,11 +34,12 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use gage_net::{Admission, HubAddr, Key, PairReply, PairRequest, Relay, Relayed, Ticket};
+use gage_store::sessions::SiteRef;
 use gage_store::{Origin, Store, USER_NAME, hub_user};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -292,25 +293,10 @@ pub fn keep_own_site(root: &Path, site: Option<&Joined>) -> io::Result<()> {
     }
 }
 
-/// Have the hub that keeps its files under `root` no longer answer the
-/// computer whose key starts with `key`. Returns the computer, or `None`
-/// when no one computer has such a key.
-///
-/// The sessions that the computer sent stay. The token that the hub issued
-/// it proves nothing from then on, also to a hub that runs.
-pub fn remove(root: &Path, key: &str) -> io::Result<Option<Joined>> {
-    let mut found = joined(root)?;
-    found.retain(|joined| joined.key.starts_with(key));
-    let [joined] = found.as_slice() else {
-        return Ok(None);
-    };
-    forget(root, joined)?;
-    Ok(Some(joined.clone()))
-}
-
 /// Have `joined` no longer be a computer of the hub that keeps its files
-/// under `root`, and its token prove nothing.
-fn forget(root: &Path, joined: &Joined) -> io::Result<()> {
+/// under `root`, and its token prove nothing, also to a hub that runs. The
+/// sessions that it sent stay.
+pub(crate) fn forget(root: &Path, joined: &Joined) -> io::Result<()> {
     fs::remove_file(sites(root).join(&joined.key))?;
     match &joined.token_id {
         Some(id) => gage_store::revoke_token(root, id),
@@ -346,6 +332,16 @@ impl Admitted {
         is_taken && expires.is_some_and(|expires| now() < expires)
     }
 
+    /// Whether a computer with another key than `key` is the site with the
+    /// id `site_id`: one that joined, or the computer of the hub.
+    fn has_site(&self, key: &str, site_id: &str) -> bool {
+        let others = joined(&self.root).unwrap_or_default();
+        own_site(&self.root)
+            .into_iter()
+            .chain(others)
+            .any(|other| other.key != key && other.site_id.as_deref() == Some(site_id))
+    }
+
     /// The computer with the key `id`, when it joined and was not removed.
     pub fn joined(&self, id: &str) -> Option<Joined> {
         let json = fs::read(sites(&self.root).join(id)).ok()?;
@@ -361,6 +357,16 @@ impl Admission for Admitted {
     fn pair(&self, id: &str, request: PairRequest) -> PairReply {
         if !is_id(id) || !self.take_invite(&request.code) {
             return PairReply::Refused("ticket is used or expired".to_string());
+        }
+        // A site is one computer. Another that says it is the same site
+        // would have its sessions taken for those of the first.
+        let site_id = request.site_id.as_deref().filter(|id| !id.is_empty());
+        if let Some(site_id) = site_id
+            && self.has_site(id, site_id)
+        {
+            let taken = "another computer is this site on the hub. Run 'gage hub sites' on \
+                         the hub computer, and 'gage hub remove' for the one that is gone";
+            return PairReply::Refused(taken.to_string());
         }
         let origin = Origin::computer(request.name.as_deref(), None);
         let secret = match self.store.issue_token(&hub_user(), origin) {
@@ -441,26 +447,50 @@ pub async fn of_its_site(
 /// Where a computer that joined asks to be one no longer.
 pub const LEAVE: &str = "/leave";
 
+/// What a computer that leaves asks for.
+#[derive(Debug, Default, Deserialize)]
+pub struct Leave {
+    /// Delete the sessions that the hub has of its site.
+    #[serde(default)]
+    pub sessions: bool,
+}
+
 /// Have the computer that asks be one of the hub no longer, as `gage leave`
-/// asks. Whose request it is says [`gage_net::KEY`], which the hub set, so
-/// a computer removes itself and no other.
-pub async fn leave(State(admitted): State<Arc<Admitted>>, request: Request) -> Response {
+/// asks, and delete the sessions of its site when it asks for that. Whose
+/// request it is says [`gage_net::KEY`], which the hub set, so a computer
+/// removes itself and no other, and the sessions of its own site.
+pub async fn leave(
+    State(admitted): State<Arc<Admitted>>,
+    Query(leave): Query<Leave>,
+    request: Request,
+) -> Response {
     let key = told(&request, gage_net::KEY);
     let Some(joined) = key.and_then(|key| admitted.joined(&key)) else {
         return (StatusCode::UNAUTHORIZED, REMOVED).into_response();
     };
-    match forget(&admitted.root, &joined) {
-        Ok(()) => {
-            info!(name = joined.name, key = joined.key, "a computer left");
+    let leaving = Arc::clone(&admitted);
+    let site = SiteRef {
+        id: joined.site_id.clone().unwrap_or_default(),
+        name: joined.name.clone(),
+    };
+    let left = tokio::task::spawn_blocking(move || {
+        if leave.sessions {
+            let removed = crate::sites::remove(&leaving.root, &leaving.store, &site)?;
+            return Ok(removed.sessions);
+        }
+        forget(&leaving.root, &joined).map(|()| 0)
+    })
+    .await
+    .unwrap_or_else(|e| Err(io::Error::other(e)));
+    match left {
+        Ok(sessions) => {
+            info!(sessions, "a computer left");
             // The relay no longer serves it either.
             crate::account::tell_soon(&admitted.root);
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => {
-            warn!(
-                key = joined.key,
-                "a computer that left was not removed: {e}"
-            );
+            warn!("a computer that left was not removed: {e}");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
@@ -602,10 +632,21 @@ mod tests {
         // What is not a key names no file.
         assert!(!admitted.is_admitted("../sites"));
 
-        // A computer that is removed is not answered, and is named by the
-        // start of its key.
-        assert_eq!(remove(root, "b").unwrap(), None);
-        assert_eq!(remove(root, "aaaa").unwrap(), Some(of_first));
+        // Another computer cannot join as the site of the first.
+        let again = invite(root, &[], Duration::ZERO).unwrap();
+        let taken = admitted.pair(&second, request(&again.code));
+        assert!(matches!(taken, PairReply::Refused(why) if why.contains("another computer")));
+        assert!(!admitted.is_admitted(&second));
+        // The first can join again, as after its token was lost.
+        let again = invite(root, &[], Duration::ZERO).unwrap();
+        let rejoined = admitted.pair(&first, request(&again.code));
+        let PairReply::Paired { secret, .. } = rejoined else {
+            panic!("a computer was refused as its own site");
+        };
+        let of_first = admitted.joined(&first).unwrap();
+
+        // A computer that is forgotten is not answered.
+        forget(root, &of_first).unwrap();
         assert!(!admitted.is_admitted(&first));
         // Its token proves nobody, though no store was told.
         assert_eq!(store.user(&secret).unwrap(), None);

@@ -282,8 +282,9 @@ gage connector install --new
 gage connector start
 ```
 
-To remove a computer, run `gage hub remove` on the hub's computer with the key
-that `gage hub sites` shows.
+To remove a computer, run `gage hub remove` on the hub's computer with the name
+that `gage hub sites` shows. Its sessions stay on the hub unless you ask for
+them to be deleted. See [`gage hub remove`](commands/hub#gage-hub-remove).
 
 ## Summary
 

@@ -2,7 +2,8 @@
 title: gage session
 ---
 
-List the sessions of your coding agents, and send them to the hub.
+List the sessions of your coding agents, send them to the hub, and delete or
+move the ones on this computer.
 
 Gage reads the sessions of Claude Code, Codex, Grok Build, Gemini CLI, Cursor
 CLI, Copilot CLI, OpenCode, Pi, and Antigravity.
@@ -100,6 +101,63 @@ The hub has to be running. See [`gage hub start`](hub).
 | `-d`, `--days <N>`  | Send the sessions that changed in the last N days |
 | `-a`, `--all`       | Send every session                                |
 | `-y`, `--yes`       | Skip the question that `--all` asks               |
+
+## `gage session delete`
+
+Delete sessions on this computer.
+
+```shell
+gage session delete [OPTIONS] [SESSION]...
+```
+
+Give the ID of each session. You can shorten an ID as long as it's still unique.
+
+```shell
+gage session delete 13e88f4f 01555891
+```
+
+Gage lists the sessions and asks before it deletes them. To delete every session
+with no prompt and no response, use `--empty`.
+
+```shell
+gage session delete --empty
+```
+
+A session that the hub has stays in the hub. You can delete a session here and
+still query it. To delete the sessions that a computer sent to the hub, see
+[`gage hub remove --delete`](hub#gage-hub-remove).
+
+Only Claude Code sessions can be deleted.
+
+| Option                    | What it does                                      |
+| ------------------------- | ------------------------------------------------- |
+| `-s`, `--source <SOURCE>` | Delete from this [source](source)                 |
+| `--empty`                 | Delete the sessions with no prompt and no response |
+| `-y`, `--yes`             | Skip the question                                 |
+
+## `gage session move`
+
+Move a session to another project.
+
+```shell
+gage session move [OPTIONS] <SESSION> <DIR>
+```
+
+```shell
+gage session move 13e88f4f ~/Code/other-project
+```
+
+The session then belongs to the project of that directory, as if the agent had
+run there. Close the session in its agent first. Gage refuses to move a session
+that is open. Use `--force` to move it without that check.
+
+Only Claude Code sessions can be moved.
+
+| Option                    | What it does                                     |
+| ------------------------- | ------------------------------------------------ |
+| `-s`, `--source <SOURCE>` | Move a session of this [source](source)          |
+| `--force`                 | Move without checking that the session is closed |
+| `-y`, `--yes`             | Skip the question                                |
 
 ## Working with different hubs
 

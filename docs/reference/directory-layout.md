@@ -61,7 +61,6 @@ creates it. A computer that has no hub has no `hub` directory.
 │   ├── sessions/<agent>/<session id>/
 │   │   ├── attrs.json       what is known of the session
 │   │   └── content/         the session, as its agent wrote it
-│   ├── last-deletion        when you last deleted your sessions
 │   ├── sites/               the computers that joined the hub
 │   ├── own-site.json        the hub's own computer as a site, when the hub runs a connector
 │   └── hub.db               your to-dos and labels
@@ -77,6 +76,7 @@ creates it. A computer that has no hub has no `hub` directory.
     ├── hub.pid              the process id of a hub that runs as a service (Windows)
     ├── listening.json       where the hub listens now
     ├── relayed.json         how the hub stands with its relay
+    ├── reports/             what the connector of each site last said
     └── invites/             the tickets that were made and not yet used
 ```
 

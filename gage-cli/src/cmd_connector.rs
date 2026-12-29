@@ -8,7 +8,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use clap::{Args, Subcommand};
-use cliclack as cli;
 use gage_connector::client::Client;
 use gage_connector::config::{self, Config};
 use gage_connector::error::guided;
@@ -272,7 +271,7 @@ fn install(args: &InstallArgs) -> Result<(), CliError> {
             return Err(in_terminal().into());
         }
         if !args.yes {
-            cli::log::info("This will install the Gage connector as a service.")?;
+            dialog::log::info("This will install the Gage connector as a service.")?;
         }
         dialog::confirm_prompt(args.yes, "Continue?", true)?;
         // The service is started with no options, so it reads what was
@@ -286,7 +285,7 @@ fn install(args: &InstallArgs) -> Result<(), CliError> {
         let program = env::current_exe().context("finding this program")?;
         service::CONNECTOR.install(&program)?;
         if let Some(hint) = service::linger_hint("The connector") {
-            cli::log::info(hint)?;
+            dialog::log::info(hint)?;
         }
         // One that ran was the program as it was before.
         if state == State::Running {
@@ -303,7 +302,7 @@ fn uninstall(yes: bool) -> Result<(), CliError> {
             return Ok("Connector is not installed".into());
         }
         if !yes {
-            cli::log::info("This will uninstall the Gage connector service.")?;
+            dialog::log::info("This will uninstall the Gage connector service.")?;
         }
         dialog::confirm_prompt(yes, "Continue?", false)?;
         service::CONNECTOR.uninstall()?;
@@ -500,6 +499,7 @@ pub fn copying(phase: &Phase) -> (String, Level) {
             Level::Problem,
         ),
         Phase::Offline => ("The hub does not answer".to_string(), Level::Problem),
+        Phase::NotResponding => ("Not responding".to_string(), Level::Problem),
         Phase::Stopped => ("Stopped".to_string(), Level::Problem),
         Phase::Failed { reason } => (format!("Failed: {reason}"), Level::Problem),
     }

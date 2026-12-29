@@ -12,8 +12,9 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -29,16 +30,93 @@ use crate::state::{Activity, Phase};
 use crate::watch::{self, Changes};
 use crate::wire::Held;
 
-/// How often the sources are looked through for what was not heard of, in
-/// seconds.
-pub const INTERVAL: u64 = 5;
-
 /// How long a change is waited for to be whole. An agent writes a line in
 /// more than one step.
 const CHANGE_WAIT: Duration = Duration::from_millis(25);
 
 /// Numbers alone are told at most this often.
 const LOOK: Duration = Duration::from_secs(1);
+
+/// A connector that was at something and was not heard of for this long is
+/// stuck: a request that gets no answer ends before that. A status then
+/// says so.
+const STUCK: Duration = Duration::from_secs(2 * 60);
+
+/// A connector that has been stuck for this long is given up: the program
+/// ends with a failure, so that what keeps it running starts it again. It
+/// is longer than [`STUCK`], since ending a program that was only slow
+/// loses what it was at.
+const GIVE_UP: Duration = Duration::from_secs(5 * 60);
+
+/// How often the connector is looked at for whether it is stuck.
+const STUCK_LOOK: Duration = Duration::from_secs(5);
+
+/// Whether the connector is stuck: it is at something, and has not been
+/// heard of for `limit` or longer. One that waits for a change is not.
+fn is_stuck(is_busy: bool, unheard: Duration, limit: Duration) -> bool {
+    is_busy && unheard >= limit
+}
+
+/// Whether the copying goes on, as it says each time it gets somewhere.
+struct Pulse {
+    /// When it last got somewhere.
+    at: Mutex<Instant>,
+    /// Whether it is at something, and not waiting for a change.
+    is_busy: AtomicBool,
+    /// Whether it was said to be stuck since the copying last looked.
+    was_stuck: AtomicBool,
+}
+
+impl Pulse {
+    fn new() -> Self {
+        Self {
+            at: Mutex::new(Instant::now()),
+            is_busy: AtomicBool::new(false),
+            was_stuck: AtomicBool::new(false),
+        }
+    }
+
+    /// The copying got somewhere.
+    fn beat(&self) {
+        *self.at.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+    }
+
+    fn unheard(&self) -> Duration {
+        let at = self.at.lock().unwrap_or_else(PoisonError::into_inner);
+        at.elapsed()
+    }
+
+    /// Say that the copying is at something, or waits for a change.
+    fn busy(&self, is_busy: bool) {
+        self.beat();
+        self.is_busy.store(is_busy, Ordering::Relaxed);
+    }
+}
+
+/// Look at the copying until the process ends, from a thread of its own,
+/// since a copying that is stuck does nothing. One that is stuck is said to
+/// be, by `said` for a status and on `screen`. One that stays stuck ends
+/// the process with a failure.
+fn watch_pulse(pulse: Arc<Pulse>, said: Activity, screen: Arc<dyn Shows>) {
+    thread::spawn(move || {
+        loop {
+            thread::sleep(STUCK_LOOK);
+            let is_busy = pulse.is_busy.load(Ordering::Relaxed);
+            let unheard = pulse.unheard();
+            if is_stuck(is_busy, unheard, GIVE_UP) {
+                let minutes = GIVE_UP.as_secs() / 60;
+                let reason = format!("the connector did not respond for {minutes} minutes");
+                screen.note(&format!("Ending: {reason}"));
+                drop(said.save(Phase::Failed { reason }));
+                std::process::exit(1);
+            }
+            if is_stuck(is_busy, unheard, STUCK) && !pulse.was_stuck.swap(true, Ordering::Relaxed) {
+                screen.note("The connector is not responding");
+                drop(said.save(Phase::NotResponding));
+            }
+        }
+    });
+}
 
 /// What a connector that runs in a terminal shows.
 pub trait Shows: Send + Sync {
@@ -90,14 +168,23 @@ pub fn run(
         let _unheard = changed.send(());
     });
 
-    let interval = Duration::from_secs(INTERVAL);
-    let site = Site::new(client, token, &site_name, None).identified(id);
+    let interval = config.connect.scan_interval();
+    // What looks whether the copying goes on.
+    let pulse = Arc::new(Pulse::new());
+    watch_pulse(Arc::clone(&pulse), said.clone(), Arc::clone(&screen));
+    let beating = Arc::clone(&pulse);
+    let site = Site::new(client, token, &site_name)
+        .identified(id)
+        .ticking(move || beating.beat());
     let mut sender = Sender::new(site, &sources, Arc::clone(&screen));
     sender.changes = Arc::clone(&changes);
     sender.places = Places::new(&config);
     // A choice for this run is in place of the one in the config.
     sender.since = since.or(config.connect.since.map(SystemTime::from));
     sender.often = interval;
+    sender.all_often = config.connect.full_scan_interval();
+    sender.version = version.to_string();
+    sender.report_often = config.connect.report_interval();
     // Whether sessions were sent since the hub last had all of them.
     let is_behind = Arc::new(Mutex::new(false));
     sender.progress = {
@@ -118,10 +205,23 @@ pub fn run(
     };
     let mut is_offline = false;
     loop {
-        match sender.pass(SystemTime::now()) {
+        // A status said that it was stuck, so it is told how it stands now.
+        if pulse.was_stuck.swap(false, Ordering::Relaxed) {
+            sender.told = None;
+        }
+        pulse.busy(true);
+        let passed = sender.pass(SystemTime::now());
+        pulse.busy(false);
+        match passed {
             // Sessions may have changed since they were listed.
-            Ok(Pass::CutShort) => continue,
-            Ok(Pass::Complete) => is_offline = false,
+            Ok(Pass::CutShort) => {
+                sender.report();
+                continue;
+            }
+            Ok(Pass::Complete) => {
+                is_offline = false;
+                sender.report();
+            }
             Err(Error::Unavailable(e)) => {
                 if !std::mem::replace(&mut is_offline, true) {
                     screen.note(&format!("{e:#}. Trying again"));
@@ -131,6 +231,7 @@ pub fn run(
             Err(e) => {
                 let reason = e.to_string();
                 sender.tell(Phase::Failed { reason });
+                sender.report();
                 return Err(e.into());
             }
         }
@@ -212,12 +313,21 @@ struct Sender<'a> {
     /// How often a source is looked through when a change to it can go
     /// unheard.
     often: Duration,
+    /// How often all sources are looked through, also those that are
+    /// watched.
+    all_often: Duration,
     /// The sources with a session that has more to send once it is
     /// finished, which can be with no change to it.
     unfinished: HashSet<String>,
     /// Whether the number of sessions can be another since this was last
     /// set to `false`.
     is_recounted: bool,
+    /// The version of this program, which the hub is told.
+    version: String,
+    /// How often the hub is told how the copying stands.
+    report_often: Duration,
+    /// What the hub was last told, and when.
+    reported: Option<(Phase, Instant)>,
 }
 
 /// The ids of the sessions of a source.
@@ -257,8 +367,33 @@ impl<'a> Sender<'a> {
             known: HashMap::new(),
             look_at: Instant::now(),
             often: Duration::ZERO,
+            all_often: Duration::from_secs(config::FULL_SCAN_INTERVAL),
             unfinished: HashSet::new(),
             is_recounted: false,
+            version: String::new(),
+            report_often: Duration::from_secs(config::REPORT_INTERVAL),
+            reported: None,
+        }
+    }
+
+    /// Tell the hub how the copying stands, when it was not told for a
+    /// while or the copying is at something else than it was told. Numbers
+    /// alone are no reason. A hub that is not told now is told later, so
+    /// what fails here is passed over.
+    fn report(&mut self) {
+        let Some((phase, _)) = &self.told else {
+            return;
+        };
+        let is_due = match &self.reported {
+            Some((last, at)) => {
+                at.elapsed() >= self.report_often
+                    || std::mem::discriminant(last) != std::mem::discriminant(phase)
+            }
+            None => true,
+        };
+        if is_due {
+            drop(self.site.report(&self.version, phase));
+            self.reported = Some((phase.clone(), Instant::now()));
         }
     }
 
@@ -367,7 +502,7 @@ impl<'a> Sender<'a> {
         let taken = self.changes.take();
         let is_all = taken.is_unknown || self.look_at <= Instant::now();
         if is_all {
-            self.look_at = Instant::now() + LOOK_AT_ALL;
+            self.look_at = Instant::now() + self.all_often;
         }
         let mut found = Vec::new();
         for source in self.sources {
@@ -423,7 +558,7 @@ impl<'a> Sender<'a> {
         let name = format!("{}  {}", source.name, session.id);
         let pushed = match result {
             Ok(pushed) => pushed,
-            Err(e @ (Error::NotLoggedIn(_) | Error::Deleted)) => return Err(e),
+            Err(e @ Error::NotLoggedIn(_)) => return Err(e),
             Err(Error::Session(e)) => {
                 self.log_failure(key.clone(), &format!("{name}  failed: {e:#}"));
                 self.failed.insert(key);
@@ -492,9 +627,6 @@ fn key(found: &Found) -> Key {
 
 /// How long a pass goes on before the sessions are listed again.
 const MAX_PASS: Duration = Duration::from_secs(30);
-
-/// How often all sources are looked through, also those that are watched.
-const LOOK_AT_ALL: Duration = Duration::from_secs(60);
 
 /// How long a session that failed is left before it is tried again.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
@@ -573,11 +705,7 @@ mod tests {
         let (server, sources) = (FakeServer::start(), source(home.path()));
         let client = server.client();
         let seen = Arc::new(Seen::default());
-        let mut sender = Sender::new(
-            Site::new(&client, TOKEN, "box", None),
-            &sources,
-            seen.clone(),
-        );
+        let mut sender = Sender::new(Site::new(&client, TOKEN, "box"), &sources, seen.clone());
         fs::write(file(home.path(), FIRST), "one\n").unwrap();
         assert_eq!(seen.copied(), []);
         pass(&mut sender);
@@ -599,12 +727,29 @@ mod tests {
     }
 
     #[test]
+    fn a_connector_is_stuck_when_it_is_at_something_and_is_not_heard_of() {
+        assert!(is_stuck(true, GIVE_UP, GIVE_UP));
+        assert!(!is_stuck(true, GIVE_UP - Duration::from_secs(1), GIVE_UP));
+        // One that waits for a change is not, however long that is.
+        assert!(!is_stuck(false, GIVE_UP * 10, GIVE_UP));
+        // It is said to be stuck before it is given up.
+        assert!(STUCK < GIVE_UP);
+        let pulse = Pulse::new();
+        pulse.busy(true);
+        assert!(!is_stuck(
+            pulse.is_busy.load(Ordering::Relaxed),
+            pulse.unheard(),
+            STUCK
+        ));
+    }
+
+    #[test]
     fn of_a_source_that_is_watched_only_what_changed_is_looked_at() {
         let home = tempfile::tempdir().unwrap();
         let (server, sources) = (FakeServer::start(), source(home.path()));
         let client = server.client();
         let changes = Arc::new(Changes::watching(&sources[0].watched()));
-        let site = Site::new(&client, TOKEN, "box", None);
+        let site = Site::new(&client, TOKEN, "box");
         let mut sender = Sender::new(site, &sources, quiet());
         sender.changes = Arc::clone(&changes);
         let (first, second) = (file(home.path(), FIRST), file(home.path(), SECOND));
@@ -649,7 +794,7 @@ mod tests {
         let (server, sources) = (FakeServer::start(), source(home.path()));
         let client = server.client();
         let changes = Arc::new(Changes::watching(&sources[0].watched()));
-        let site = Site::new(&client, TOKEN, "box", None);
+        let site = Site::new(&client, TOKEN, "box");
         let mut sender = Sender::new(site, &sources, quiet());
         sender.changes = Arc::clone(&changes);
         pass(&mut sender);
@@ -670,7 +815,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let (server, sources) = (FakeServer::start(), source(home.path()));
         let client = server.client();
-        let mut sender = Sender::new(Site::new(&client, TOKEN, "box", None), &sources, quiet());
+        let mut sender = Sender::new(Site::new(&client, TOKEN, "box"), &sources, quiet());
         fs::write(file(home.path(), FIRST), "one\n").unwrap();
         pass(&mut sender);
 
@@ -690,11 +835,11 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let (server, sources) = (FakeServer::start(), source(home.path()));
         let client = server.client();
-        let mut sender = Sender::new(Site::new(&client, TOKEN, "box", None), &sources, quiet());
+        let mut sender = Sender::new(Site::new(&client, TOKEN, "box"), &sources, quiet());
         fs::write(file(home.path(), FIRST), "one\n").unwrap();
         pass(&mut sender);
 
-        // The user deleted the data, so content cannot be added to it.
+        // The hub lost the data, so content cannot be added to it.
         server.delete_all();
         fs::write(file(home.path(), SECOND), "new\n").unwrap();
         fs::write(file(home.path(), FIRST), "one\ntwo\n").unwrap();
@@ -721,7 +866,7 @@ mod tests {
         let opened = File::options().write(true).open(&path).unwrap();
         opened.set_modified(old).unwrap();
         fs::write(file(home.path(), SECOND), "new\n").unwrap();
-        let site = Site::new(&client, TOKEN, "box", None);
+        let site = Site::new(&client, TOKEN, "box");
         let mut sender = Sender::new(site, &sources, quiet());
         sender.since = Some(old + Duration::from_secs(500));
         pass(&mut sender);
@@ -745,7 +890,7 @@ mod tests {
         fs::write(file(home.path(), SECOND), "{\"cwd\":\"/home/ada/oss\"}\n").unwrap();
         let mut config = Config::default();
         config.connect.exclude = vec!["/home/ada/client".to_string()];
-        let site = Site::new(&client, TOKEN, "box", None);
+        let site = Site::new(&client, TOKEN, "box");
         let seen = Arc::new(Seen::default());
         let mut sender = Sender::new(site, &sources, seen.clone());
         sender.places = Places::new(&config);
@@ -760,7 +905,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let (server, sources) = (FakeServer::start(), source(home.path()));
         let client = server.client();
-        let mut sender = Sender::new(Site::new(&client, "wrong", "box", None), &sources, quiet());
+        let mut sender = Sender::new(Site::new(&client, "wrong", "box"), &sources, quiet());
         let result = sender.pass(SystemTime::now());
         assert!(matches!(result, Err(Error::NotLoggedIn(_))), "{result:?}");
     }

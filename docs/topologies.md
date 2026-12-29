@@ -60,7 +60,7 @@ direct link when they find that they can.
    home network                            another network
 ```
 
-**Set up:** as above, but answer **No, or not sure** in `gage hub invite`. It
+**Set up:** as above, but answer **No or unsure** in `gage hub invite`. It
 opens a browser to log the hub in to the gage.io relay, and then shows the
 ticket to paste.
 
@@ -78,11 +78,11 @@ at home:   laptop ───────────────► hub     direc
 away:      laptop ───► relay ◄──── hub     through the relay
 ```
 
-**Set up:** answer **No, or not sure** in `gage hub invite`. This is the reason
+**Set up:** answer **No or unsure** in `gage hub invite`. This is the reason
 to pick that answer whenever you are unsure.
 
 A laptop that joined directly and then leaves the network loses the hub. To fix
-it, run `gage hub invite` on the hub again, answer **No, or not sure**, and
+it, run `gage hub invite` on the hub again, answer **No or unsure**, and
 join again on the laptop with the new ticket. Joining again
 replaces the earlier join, and nothing has to be undone.
 
@@ -111,7 +111,7 @@ another computer would. They reach each other directly.
 
 | Cause                                         | Fix                                                        |
 | --------------------------------------------- | ---------------------------------------------------------- |
-| The computers are on different networks       | Invite again and answer **No, or not sure**                |
+| The computers are on different networks       | Invite again and answer **No or unsure**                |
 | A firewall on the hub's computer blocks UDP   | Allow UDP on the hub's port, or invite again with a relay  |
 | The hub is not running                        | Run `gage hub status` on the hub's computer                |
 | The ticket is older than ten minutes, or used | Run `gage hub invite` again                                |

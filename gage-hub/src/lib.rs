@@ -29,6 +29,7 @@
 
 pub mod account;
 pub mod net;
+pub mod sites;
 
 use std::fs::{self, DirBuilder};
 use std::io;
@@ -39,7 +40,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::routing::{delete, get};
+use axum::extract::DefaultBodyLimit;
+use axum::routing::{delete, get, put};
 use axum::{Json, Router, middleware};
 use gage_query::{Engine, SQLITE_HEAP_BYTES, limit_sqlite_heap, spawn_indexer};
 use gage_store::{Origin, Store};
@@ -218,14 +220,38 @@ impl Hub {
         };
         let of_user =
             middleware::from_fn_with_state(Arc::clone(&self.store), gage_store::require_user);
+        let sites = Arc::new(sites::Sites {
+            root: self.root.clone(),
+            store: Arc::clone(&self.store),
+        });
+        let report = put(sites::report)
+            .layer(DefaultBodyLimit::max(sites::MAX_REPORT))
+            .with_state(sites);
         let v1 = Router::new()
             .route("/status", get(move || async move { status() }))
+            .route(sites::REPORT, report)
             .route_layer(of_user)
             .merge(gage_store::service(Arc::clone(&self.store)))
             .merge(gage_query::service(Arc::clone(&self.engine)));
         Router::new()
             .nest("/v1", v1)
             .nest_service("/mcp", gage_mcp::service(Arc::clone(&self.engine)))
+    }
+
+    /// What only the user of the hub asks, on its computer: to remove a
+    /// site. A computer that joined is not answered here.
+    fn local_router(&self) -> Router {
+        let sites = Arc::new(sites::Sites {
+            root: self.root.clone(),
+            store: Arc::clone(&self.store),
+        });
+        let of_user =
+            middleware::from_fn_with_state(Arc::clone(&self.store), gage_store::require_user);
+        let v1 = Router::new()
+            .route(sites::SITES, delete(sites::remove_asked))
+            .route_layer(of_user)
+            .with_state(sites);
+        self.router().nest("/v1", v1)
     }
 
     /// Answer until the program is interrupted. What runs on this computer
@@ -235,7 +261,7 @@ impl Hub {
         // What tokio listens at does not block.
         listener.set_nonblocking(true)?;
         spawn_indexer(Arc::clone(&self.engine), INDEX_RETRY);
-        let router = self.router();
+        let router = self.local_router();
         let others = Others {
             key: net::key(&self.root)?,
             root: self.root.clone(),
@@ -516,7 +542,7 @@ mod tests {
         thread::spawn(move || hub.serve(listener));
 
         let client = Client::new(&format!("http://{address}"));
-        let site = Site::new(&client, &token, "ada@box", None);
+        let site = Site::new(&client, &token, "ada@box");
         assert_eq!(site.held().unwrap(), []);
         let spec = format!("claude:{}", dir.path().join("claude").display());
         let source = collect::resolve(&Config::default(), Some(&spec)).unwrap();

@@ -53,8 +53,5 @@ mod tests {
         assert_eq!(format!("{error:#}"), "gage session list: --source required");
         assert_eq!(guidance(&error), Some("Use --source to name one"));
         assert_eq!(guidance(&anyhow::anyhow!("plain")), None);
-
-        let deleted = anyhow::Error::new(push::Error::Deleted).context("pushing a session");
-        assert!(guidance(&deleted).is_some_and(|g| g.contains("'gage connector resume'")));
     }
 }

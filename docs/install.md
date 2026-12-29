@@ -26,8 +26,15 @@ gage --version
 
 ## Upgrade
 
-Run either command again. Both install the new program in place of the old
-one.
+Run [`gage upgrade`](commands/upgrade):
+
+```shell
+gage upgrade
+```
+
+It downloads the latest release, checks it, and installs it in place of the
+program you ran. You can also run either install command again, which does the
+same.
 
 On a computer that is already set up, Gage is still running in the background
 as the earlier version.

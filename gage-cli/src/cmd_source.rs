@@ -8,7 +8,6 @@ use clap::Subcommand;
 use gage_connector::collect::{self, DEFAULT, Source};
 use gage_connector::config::{self, Config};
 
-use crate::dialog::{self, DialogError, DialogResult};
 use crate::error::CliError;
 use crate::table;
 
@@ -24,26 +23,19 @@ pub enum SourceCommand {
     /// Show or set default source
     ///
     /// Without NAME, prints the source that a command reads when it is
-    /// given none. With NAME, makes that source the default. NAME is a
-    /// name from "gage source list" or SCHEME:PATH.
+    /// given none. With NAME, makes that source the default and says so.
+    /// NAME is a name from "gage source list" or SCHEME:PATH.
     Default {
         /// Source to make the default
         name: Option<String>,
-
-        /// Skip confirmation
-        #[arg(short, long)]
-        yes: bool,
     },
 }
 
 pub fn run(command: &SourceCommand) -> Result<(), CliError> {
     match command {
         SourceCommand::List => Ok(list()?),
-        SourceCommand::Default { name: None, .. } => Ok(show_default()?),
-        SourceCommand::Default {
-            name: Some(name),
-            yes,
-        } => dialog::run("Set default source", || set_default(name, *yes)),
+        SourceCommand::Default { name: None } => Ok(show_default()?),
+        SourceCommand::Default { name: Some(name) } => Ok(set_default(name)?),
     }
 }
 
@@ -70,25 +62,21 @@ fn default_value<'a>(config: &'a Config, name: &'a str) -> &'a str {
     config.source.get(name).map_or(name, String::as_str)
 }
 
-fn set_default(name: &str, yes: bool) -> Result<DialogResult, DialogError> {
+/// Make the source `name` the default, and say what the default then is.
+fn set_default(name: &str) -> anyhow::Result<()> {
     let path = config::path();
     let config = Config::load(&path)?;
-    let source = collect::resolve(&config, Some(name))?;
+    // Fails for a source that there is not.
+    collect::resolve(&config, Some(name))?;
     let value = default_value(&config, name);
-    if config.source.get(DEFAULT).map(String::as_str) == Some(value) {
-        return Ok(format!("Default source is already {name}").into());
+    if config.source.get(DEFAULT).map(String::as_str) != Some(value) {
+        config::set(&path, &format!("source.{DEFAULT}"), value, |config| {
+            collect::resolve(config, None).map(drop)
+        })?;
     }
-    if !yes {
-        dialog::log::info(format!(
-            "This will make {name} the default source, at {}.",
-            shown(&source.root)
-        ))?;
-    }
-    dialog::confirm(yes, true)?;
-    config::set(&path, &format!("source.{DEFAULT}"), value, |config| {
-        collect::resolve(config, None).map(drop)
-    })?;
-    Ok(format!("Default source is {name}").into())
+    let config = Config::load(&path)?;
+    println!("Default source is now {}", default_name(&config)?);
+    Ok(())
 }
 
 /// The names of the sources: the agents, then the names the user chose.

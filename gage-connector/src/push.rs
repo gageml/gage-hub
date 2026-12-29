@@ -1,6 +1,6 @@
 //! Sending sessions to the server.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::fmt::{self, Display, Formatter};
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
@@ -13,7 +13,8 @@ use ureq::{Body, RequestBuilder};
 
 use crate::client::{Client, LOG_IN};
 use crate::collect::{self, Batch, Content, Records, Session, Source};
-use crate::wire::{Attrs, Held, MAX_CHUNK, SITE, SITE_ID, Size, display_string};
+use crate::state::Phase;
+use crate::wire::{Attrs, Held, MAX_CHUNK, Report, SITE, SITE_ID, Size, display_string};
 
 /// This site, as it sends sessions to the server.
 pub struct Site<'a> {
@@ -29,35 +30,10 @@ pub struct Site<'a> {
     /// content may be sent compressed. One that does not say so may store
     /// compressed bytes as the session.
     accepts_zstd: Cell<bool>,
-    /// The deletion of the user's data that this computer knows of. It is
-    /// sent along, so that the server refuses what would bring back data
-    /// that was deleted since. `None` until a server said which is the last.
-    deletion: Cell<Option<i64>>,
-    /// The version that the server last said the user asked this computer
-    /// to be upgraded to.
-    upgrade: RefCell<Option<String>>,
-    /// Whether the program upgrades itself when the server asks.
-    upgrades: bool,
     /// What is called before each request that sends content, so that a
     /// program that sends for a long time can do what else it has to.
     pub tick: Box<dyn Fn() + 'a>,
 }
-
-/// The header with the number of a deletion. A later one has a higher number.
-const DELETION: &str = "Gage-Deletion";
-
-/// The header of a request that says what this program does when the server
-/// asks: a list of names with commas between, as a List of Tokens of RFC
-/// 9651.
-const CAPABILITIES: &str = "Gage-Capabilities";
-
-/// What that header says of a program that upgrades itself when the server
-/// asks.
-const UPGRADES: &str = "upgrade";
-
-/// The header of an answer with the version that the user asked, on the
-/// server, for this computer to be upgraded to.
-const UPGRADE: &str = "Gage-Upgrade";
 
 /// The zstd level of content that is sent.
 const LEVEL: i32 = 3;
@@ -165,9 +141,6 @@ pub enum Error {
     /// The server does not accept this computer's login. No request will
     /// work until the user logs in.
     NotLoggedIn(String),
-    /// The user's data was deleted, and this computer did not know of it.
-    /// Nothing is sent until the user says to.
-    Deleted,
     /// The server cannot be reached for now.
     Unavailable(anyhow::Error),
     /// It failed for this session, and others may work.
@@ -180,7 +153,6 @@ impl Display for Error {
             Self::NotLoggedIn(server) => {
                 write!(f, "{server} does not take the token of this computer")
             }
-            Self::Deleted => f.write_str("data was deleted from the hub; copying is off"),
             Self::Unavailable(e) | Self::Session(e) => write!(f, "{e:#}"),
         }
     }
@@ -191,7 +163,6 @@ impl Error {
     pub fn guidance(&self) -> Option<&'static str> {
         match self {
             Self::NotLoggedIn(_) => Some(LOG_IN),
-            Self::Deleted => Some("Use 'gage connector resume' to copy sessions again."),
             Self::Unavailable(_) => Some("Use 'gage hub status' to check the hub."),
             Self::Session(_) => None,
         }
@@ -222,8 +193,7 @@ impl From<anyhow::Error> for Error {
 }
 
 impl<'a> Site<'a> {
-    /// `deletion` is the one this computer knows of, when it knows any.
-    pub fn new(client: &'a Client, token: &'a str, name: &'a str, deletion: Option<i64>) -> Self {
+    pub fn new(client: &'a Client, token: &'a str, name: &'a str) -> Self {
         Self {
             client,
             token,
@@ -231,9 +201,6 @@ impl<'a> Site<'a> {
             id: None,
             url: client.url("sessions"),
             accepts_zstd: Cell::new(false),
-            deletion: Cell::new(deletion),
-            upgrade: RefCell::new(None),
-            upgrades: false,
             tick: Box::new(|| {}),
         }
     }
@@ -255,38 +222,32 @@ impl<'a> Site<'a> {
         self
     }
 
-    /// The site, saying whether the program upgrades itself when the server
-    /// asks. One that does not say so is not asked.
-    pub fn upgrading(mut self, upgrades: bool) -> Self {
-        self.upgrades = upgrades;
-        self
-    }
-
-    /// The version that the user asked, on the server, for this computer to
-    /// be upgraded to, as the server last said. It says so in its answers
-    /// until this computer runs that version or says that it cannot.
-    pub fn wanted_upgrade(&self) -> Option<String> {
-        self.upgrade.borrow().clone()
-    }
-
-    /// The request, saying which site this is and what this program does
-    /// when the server asks.
+    /// The request, saying which site this is.
     fn announce<B>(&self, request: RequestBuilder<B>) -> RequestBuilder<B> {
         let request = request.header(SITE, display_string(self.name));
-        let request = match &self.id {
+        match &self.id {
             Some(id) => request.header(SITE_ID, id),
             None => request,
-        };
-        if self.upgrades {
-            request.header(CAPABILITIES, UPGRADES)
-        } else {
-            request
         }
     }
 
-    /// The deletion this computer knows of now.
-    pub fn deletion(&self) -> Option<i64> {
-        self.deletion.get()
+    /// Tell the hub how the connector of this site stands: the `version`
+    /// of its program, and what it is at. A hub from before it took this
+    /// answers that it has no such address, which is no failure.
+    pub fn report(&self, version: &str, phase: &Phase) -> Result<(), Error> {
+        let url = self.client.url("connector");
+        let request = self.announce(self.client.agent().put(url));
+        let report = Report {
+            version: version.to_string(),
+            phase: phase.clone(),
+        };
+        let response = request
+            .header("Authorization", self.bearer())
+            .send_json(&report);
+        match response {
+            Ok(response) if response.status().as_u16() == 404 => Ok(()),
+            response => self.checked(response).map(drop),
+        }
     }
 
     /// The sessions the server holds for the user, from every site. Content
@@ -297,14 +258,6 @@ impl<'a> Site<'a> {
         let response = request.header("Authorization", self.bearer()).call();
         let mut response = self.checked(response)?;
         self.accepts_zstd.set(accepts_zstd(response.headers()));
-        if let Some(last) = deletion(response.headers()) {
-            match self.deletion.get() {
-                Some(known) if known < last => return Err(Error::Deleted),
-                // A server restored from a backup may not know the last one.
-                Some(_) => {}
-                None => self.deletion.set(Some(last)),
-            }
-        }
         // The default limit on an answer would stop a user with many
         // sessions.
         response
@@ -505,9 +458,6 @@ impl<'a> Site<'a> {
         request = request
             .query("restart", restart.to_string())
             .header("Authorization", self.bearer());
-        if let Some(deletion) = self.deletion.get() {
-            request = request.header(DELETION, deletion.to_string());
-        }
         self.checked(request.send_json(&attrs))?;
         let size = match held {
             Some(held) if !restart => held.size,
@@ -547,9 +497,6 @@ impl<'a> Site<'a> {
         request = request
             .header("Authorization", self.bearer())
             .header("Content-Type", "application/octet-stream");
-        if let Some(deletion) = self.deletion.get() {
-            request = request.header(DELETION, deletion.to_string());
-        }
         let (response, transferred) = if self.accepts_zstd.get() {
             let body = zstd::bulk::compress(content, LEVEL).context("compressing content")?;
             request = request.header("Content-Encoding", "zstd");
@@ -598,14 +545,8 @@ impl<'a> Site<'a> {
             .map_err(Error::Unavailable)?;
         let status = response.status().as_u16();
         match status {
-            200..=299 => {
-                let wanted = response.headers().get(UPGRADE);
-                let wanted = wanted.and_then(|version| version.to_str().ok());
-                *self.upgrade.borrow_mut() = wanted.map(str::to_string);
-                Ok(response)
-            }
+            200..=299 => Ok(response),
             401 => Err(Error::NotLoggedIn(server.to_string())),
-            412 => Err(Error::Deleted),
             // Too many requests, or an answer of a proxy whose server is
             // down. A proxy's page says nothing more to the user.
             429 | 502..=504 | 520..=530 => {
@@ -637,11 +578,6 @@ fn accepts_zstd(headers: &HeaderMap) -> bool {
 trait ReadSeek: Read + Seek {}
 
 impl<T: Read + Seek> ReadSeek for T {}
-
-/// The last deletion of the user's data, when the server says it.
-fn deletion(headers: &HeaderMap) -> Option<i64> {
-    headers.get(DELETION)?.to_str().ok()?.parse().ok()
-}
 
 fn millis(time: SystemTime) -> anyhow::Result<i64> {
     let since = time
@@ -774,7 +710,7 @@ mod tests {
     fn a_session_is_sent_then_only_what_changed() {
         let (server, home) = (FakeServer::start(), tempfile::tempdir().unwrap());
         let client = server.client();
-        let site = Site::new(&client, TOKEN, "ada@box", None);
+        let site = Site::new(&client, TOKEN, "ada@box");
         let push = |content: &[u8]| {
             let (source, session) = session(home.path(), content);
             let mut held = first(&site);
@@ -809,9 +745,9 @@ mod tests {
         let server = FakeServer::start();
         let client = server.client();
         assert_eq!(server.site(), None);
-        first(&Site::new(&client, TOKEN, "ada@box", None));
+        first(&Site::new(&client, TOKEN, "ada@box"));
         assert_eq!(server.site().as_deref(), Some(r#"%"ada@box""#));
-        first(&Site::new(&client, TOKEN, "büro", None));
+        first(&Site::new(&client, TOKEN, "büro"));
         assert_eq!(server.site().as_deref(), Some(r#"%"b%c3%bcro""#));
     }
 
@@ -822,7 +758,7 @@ mod tests {
             let (server, home) = (FakeServer::start(), tempfile::tempdir().unwrap());
             server.accept_zstd(accepts_zstd);
             let client = server.client();
-            let site = Site::new(&client, TOKEN, "ada@box", None);
+            let site = Site::new(&client, TOKEN, "ada@box");
             let (source, session) = session(home.path(), &content);
             let mut held = first(&site);
             let pushed = site.push(&source, &session, &mut held).unwrap();
@@ -841,7 +777,7 @@ mod tests {
     fn a_server_that_stores_compressed_bytes_is_noticed() {
         let (server, home) = (FakeServer::start(), tempfile::tempdir().unwrap());
         let client = server.client();
-        let site = Site::new(&client, TOKEN, "ada@box", None);
+        let site = Site::new(&client, TOKEN, "ada@box");
         let (source, session) = session(home.path(), &[b'a'; 1000]);
         let mut held = first(&site);
         server.accept_zstd(false);
@@ -878,7 +814,7 @@ mod tests {
     fn a_push_that_was_cut_off_resumes() {
         let (server, home) = (FakeServer::start(), tempfile::tempdir().unwrap());
         let client = server.client();
-        let site = Site::new(&client, TOKEN, "ada@box", None);
+        let site = Site::new(&client, TOKEN, "ada@box");
         let (source, session) = session(home.path(), b"0123456789");
         site.push(&source, &session, &mut None).unwrap();
         server.truncate_all(4);
@@ -891,7 +827,7 @@ mod tests {
     fn the_standing_says_what_a_push_would_do() {
         let (server, home) = (FakeServer::start(), tempfile::tempdir().unwrap());
         let client = server.client();
-        let site = Site::new(&client, TOKEN, "box", None);
+        let site = Site::new(&client, TOKEN, "box");
         let (source, found) = session(home.path(), b"0123456789");
         let standing_of =
             |session: &Session, name| standing(&source, session, first(&site).as_ref(), name);
@@ -909,7 +845,7 @@ mod tests {
     fn the_standing_of_records_has_no_size() {
         let (server, waiting) = (FakeServer::start(), Waiting::new());
         let client = server.client();
-        let site = Site::new(&client, TOKEN, "box", None);
+        let site = Site::new(&client, TOKEN, "box");
         let source = Source {
             name: "waiting".to_string(),
             collector: waiting,
@@ -932,10 +868,10 @@ mod tests {
         let client = server.client();
         let (source, session) = session(home.path(), b"0123456789");
         let mut held = None;
-        Site::new(&client, TOKEN, "ada@box", None)
+        Site::new(&client, TOKEN, "ada@box")
             .push(&source, &session, &mut held)
             .unwrap();
-        let site = Site::new(&client, TOKEN, "box", None);
+        let site = Site::new(&client, TOKEN, "box");
         let pushed = site.push(&source, &session, &mut held).unwrap();
         assert_eq!(pushed, Pushed::Relabeled);
         let held = first(&site).unwrap();
@@ -994,7 +930,7 @@ mod tests {
     fn a_compressed_session_is_sent_as_its_content_and_not_again_once_held() {
         let (server, home) = (FakeServer::start(), tempfile::tempdir().unwrap());
         let client = server.client();
-        let site = Site::new(&client, TOKEN, "ada@box", None);
+        let site = Site::new(&client, TOKEN, "ada@box");
         let source = Source {
             name: "codex".to_string(),
             collector: &collect::codex::Codex,
@@ -1054,7 +990,7 @@ mod tests {
         // Not seen before it was compressed
         let (server, home) = (FakeServer::start(), tempfile::tempdir().unwrap());
         let client = server.client();
-        let site = Site::new(&client, TOKEN, "ada@box", None);
+        let site = Site::new(&client, TOKEN, "ada@box");
         let source = Source {
             root: home.path().to_path_buf(),
             ..source
@@ -1077,8 +1013,28 @@ mod tests {
     fn a_token_that_the_server_does_not_take_is_refused() {
         let server = FakeServer::start();
         let client = server.client();
-        let refused = Site::new(&client, "wrong", "ada@box", None).held();
+        let refused = Site::new(&client, "wrong", "ada@box").held();
         assert!(matches!(refused, Err(Error::NotLoggedIn(_))), "{refused:?}");
-        assert!(Site::new(&client, TOKEN, "ada@box", None).held().is_ok());
+        assert!(Site::new(&client, TOKEN, "ada@box").held().is_ok());
+    }
+
+    #[test]
+    fn the_hub_is_told_how_the_connector_stands() {
+        let server = FakeServer::start();
+        let client = server.client();
+        let site = Site::new(&client, TOKEN, "ada@box");
+        let phase = Phase::Copying { done: 1, total: 3 };
+        site.report("1.2.3", &phase).unwrap();
+        let said = server.report().unwrap();
+        assert_eq!(said["version"], "1.2.3");
+        assert_eq!(said["phase"]["name"], "copying");
+        assert_eq!(server.site().as_deref(), Some("%\"ada@box\""));
+        // A hub from before it took this is not a failure.
+        server.take_reports(false);
+        site.report("1.2.3", &Phase::Starting).unwrap();
+        assert_eq!(server.report().unwrap()["phase"]["name"], "copying");
+        // One that does not take the token is.
+        let refused = Site::new(&client, "wrong", "ada@box").report("1.2.3", &phase);
+        assert!(matches!(refused, Err(Error::NotLoggedIn(_))), "{refused:?}");
     }
 }

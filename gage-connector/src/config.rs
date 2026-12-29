@@ -7,7 +7,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::site;
 use anyhow::{Context, anyhow, bail};
@@ -67,8 +67,8 @@ impl HubConfig {
     }
 }
 
-/// What the user chose in setup.
-#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+/// What the user chose in setup, and how the connector copies.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ConnectConfig {
     /// The sources whose sessions are copied. All are when this is not set.
@@ -87,10 +87,61 @@ pub struct ConnectConfig {
     /// not those that ran below one. All are when there is none. These are
     /// the projects that the user selected in setup.
     pub projects: Vec<String>,
-    /// How often the connector tells the server how it stands, in seconds.
-    /// It is as the server says when this is not set.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub report_interval: Option<u64>,
+    /// How often a source that cannot be watched is looked through for
+    /// changes, in seconds.
+    pub scan_interval: u64,
+    /// How often every source is looked through, also those that are
+    /// watched, for what the watch missed, in seconds.
+    pub full_scan_interval: u64,
+    /// How often the connector tells the hub how it stands, in seconds.
+    pub report_interval: u64,
+}
+
+/// How often a source that cannot be watched is looked through unless the
+/// config says otherwise, in seconds.
+pub const SCAN_INTERVAL: u64 = 5;
+
+/// How often every source is looked through unless the config says
+/// otherwise, in seconds.
+pub const FULL_SCAN_INTERVAL: u64 = 60;
+
+/// How often the connector tells the hub how it stands unless the config
+/// says otherwise, in seconds.
+pub const REPORT_INTERVAL: u64 = 60;
+
+impl Default for ConnectConfig {
+    fn default() -> Self {
+        Self {
+            sources: Sources::default(),
+            since: None,
+            include: Vec::new(),
+            exclude: Vec::new(),
+            projects: Vec::new(),
+            scan_interval: SCAN_INTERVAL,
+            full_scan_interval: FULL_SCAN_INTERVAL,
+            report_interval: REPORT_INTERVAL,
+        }
+    }
+}
+
+impl ConnectConfig {
+    /// How often a source that cannot be watched is looked through. It is
+    /// a second at the least, so that a zero does not keep the connector
+    /// busy.
+    pub fn scan_interval(&self) -> Duration {
+        Duration::from_secs(self.scan_interval.max(1))
+    }
+
+    /// How often every source is looked through, a second at the least.
+    pub fn full_scan_interval(&self) -> Duration {
+        Duration::from_secs(self.full_scan_interval.max(1))
+    }
+
+    /// How often the connector tells the hub how it stands, a second at
+    /// the least.
+    pub fn report_interval(&self) -> Duration {
+        Duration::from_secs(self.report_interval.max(1))
+    }
 }
 
 /// The sources that the user chose: `"all"`, or a list of names. An empty
@@ -188,11 +239,13 @@ impl ConnectConfig {
 }
 
 /// The settings that `set` takes, besides a source under `source`.
-pub const SETTINGS: [&str; 9] = [
+pub const SETTINGS: [&str; 11] = [
     "connect.exclude",
+    "connect.full_scan_interval",
     "connect.include",
     "connect.projects",
     "connect.report_interval",
+    "connect.scan_interval",
     "connect.since",
     "connect.sources",
     "hub.connector",
@@ -433,14 +486,14 @@ mod tests {
         set("connect.sources", "pi").unwrap();
         set("connect.include", "[\"~/a\", \"~/b\"]").unwrap();
         set("connect.since", "2026-11-28T09:30:00+01:00").unwrap();
-        set("connect.report_interval", "300").unwrap();
+        set("connect.scan_interval", "300").unwrap();
         set("source.mine", "claude:/srv/claude").unwrap();
         let config = Config::load(&path).unwrap();
         assert_eq!(config.site().unwrap(), "42");
         assert_eq!(config.connect.sources.names(), ["pi"]);
         assert_eq!(config.connect.include, ["~/a", "~/b"]);
         assert!(config.connect.since.is_some());
-        assert_eq!(config.connect.report_interval, Some(300));
+        assert_eq!(config.connect.scan_interval, 300);
         assert_eq!(config.source["mine"], "claude:/srv/claude");
 
         let rest = "# mine\n[store]\npath = \"x\" # theirs\n";
@@ -485,7 +538,7 @@ mod tests {
             ("site", "work"),
             ("store.path", "x"),
             ("source.", "x"),
-            ("connect.report_interval", "often"),
+            ("connect.scan_interval", "often"),
             ("connect.since", "lately"),
         ] {
             let error = set(name, text).unwrap_err().to_string();
