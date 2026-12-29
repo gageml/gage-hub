@@ -6,6 +6,7 @@ use gage_connector::client::Client;
 use crate::error::CliError;
 
 mod checks;
+mod cmd_auth;
 mod cmd_hub;
 mod cmd_query;
 mod cmd_sessions;

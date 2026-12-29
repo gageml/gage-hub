@@ -2,11 +2,11 @@
 
 use std::time::Duration;
 
-use anyhow::bail;
+use anyhow::{Context, bail};
 use ureq::Agent;
 
 use crate::error::guided;
-use crate::wire::{Answer, Query};
+use crate::wire::{Answer, Query, Status};
 
 /// A request that gets no answer in this time fails.
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -42,11 +42,30 @@ impl Client {
         &self.server
     }
 
-    /// Run a query over the sessions that the hub has.
-    pub fn query(&self, query: &Query) -> anyhow::Result<Answer> {
+    /// Ask the hub who `token` proves. `None` is a refusal, which is also
+    /// the answer when no token is sent.
+    pub fn status(&self, token: Option<&str>) -> anyhow::Result<Option<String>> {
+        let url = self.url("auth");
+        let mut request = self.agent.get(&url);
+        if let Some(token) = token {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        let mut response = request
+            .call()
+            .with_context(|| format!("{} did not answer", self.server))?;
+        match response.status().as_u16() {
+            200 => Ok(Some(response.body_mut().read_json::<Status>()?.login)),
+            401 => Ok(None),
+            status => bail!("{url} answered {status}"),
+        }
+    }
+
+    /// Run a query over the sessions of the user that `token` proves.
+    pub fn query(&self, token: &str, query: &Query) -> anyhow::Result<Answer> {
         let mut response = self
             .agent
             .post(self.url("query"))
+            .header("Authorization", format!("Bearer {token}"))
             .send_json(query)
             .map_err(|e| {
                 let message = format!("{} did not answer: {e}", self.server);
@@ -69,13 +88,16 @@ impl Client {
     }
 }
 
-/// What to do when a hub does not take this computer for one of its
-/// sites.
-pub const LOG_IN: &str = "Run 'gage init' to set Gage up.";
+/// What to do when a hub does not take the token of this computer, or the
+/// computer has none.
+pub const LOG_IN: &str = "Stop the hub of this computer and run 'gage hub start --foreground'. The hub issues the token when it starts.";
 
-/// The error of a `server` that does not accept this computer's login.
+/// The error of a `server` that does not take this computer's token.
 pub fn not_logged_in(server: &str) -> anyhow::Error {
-    guided(format!("not connected to {server}"), LOG_IN)
+    guided(
+        format!("{server} does not take the token of this computer"),
+        LOG_IN,
+    )
 }
 
 /// The URL as it is kept, without a trailing slash.

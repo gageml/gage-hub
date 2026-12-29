@@ -13,6 +13,7 @@ use gage_connector::wire::{Format, Query};
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
 
+use crate::cmd_auth;
 use crate::error::CliError;
 
 #[derive(Args)]
@@ -30,8 +31,10 @@ pub struct QueryArgs {
 }
 
 pub fn run(client: &Client, args: &QueryArgs) -> Result<(), CliError> {
+    let credential = cmd_auth::credential(client)?;
     let mut session = Session {
         client,
+        token: &credential.token,
         format: args.format,
         timing: args.timing,
     };
@@ -48,6 +51,7 @@ pub fn run(client: &Client, args: &QueryArgs) -> Result<(), CliError> {
 /// Where queries go and how their results are shown.
 struct Session<'a> {
     client: &'a Client,
+    token: &'a str,
     format: Format,
     timing: bool,
 }
@@ -59,7 +63,7 @@ impl Session<'_> {
             sql: sql.to_string(),
             format: self.format,
         };
-        let answer = self.client.query(&query)?;
+        let answer = self.client.query(self.token, &query)?;
         let elapsed = start.elapsed();
         match write!(io::stdout(), "{}", answer.text) {
             // The reader, such as `head`, has had enough

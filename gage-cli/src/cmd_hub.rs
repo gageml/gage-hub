@@ -7,11 +7,13 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Args, Subcommand};
+use gage_connector::credential::{self, Credential};
 use gage_connector::error::guided;
 use gage_connector::site;
 use gage_hub::{Hub, Status};
 
 use crate::checks::{Level, tone};
+use crate::cmd_auth;
 use crate::error::CliError;
 use crate::table::{StatusLine, StatusRow, status_table};
 
@@ -86,6 +88,7 @@ fn start(args: &StartArgs, version: &str) -> anyhow::Result<()> {
     // The port that was asked for can be 0, which is any that is free.
     let address = listener.local_addr()?;
     gage_hub::keep_listen(&root, address).context("keeping where the hub listens")?;
+    connect(&hub, &format!("http://{address}"))?;
     println!("Hub is running at http://{address}");
     println!("Press Ctrl+C to stop it");
     hub.serve(listener).context("the hub ended")?;
@@ -93,20 +96,47 @@ fn start(args: &StartArgs, version: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Have this computer hold a token of `hub`, which is at `url`, so that its
+/// commands and agents can ask the hub. A token that the hub issued before is
+/// kept, with where the hub is now. Any other is replaced.
+fn connect(hub: &Hub, url: &str) -> anyhow::Result<()> {
+    let token = match cmd_auth::load()? {
+        Some(credential) if hub.has_token(&credential.token)? => {
+            if credential.server == url {
+                return Ok(());
+            }
+            credential.token
+        }
+        _ => {
+            let name = gethostname::gethostname().into_string().ok();
+            hub.issue_token(name.as_deref())
+                .context("issuing a token to this computer")?
+        }
+    };
+    Credential {
+        server: url.to_string(),
+        token,
+    }
+    .save(&credential::path())
+    .context("keeping the token of this computer")
+}
+
 /// How long a hub has to answer.
 const TIMEOUT: Duration = Duration::from_secs(2);
 
-/// What the hub at `address` says of itself, or why it did not.
-fn ask(address: SocketAddr) -> Result<Status, ureq::Error> {
+/// What the hub at `address` says of itself to who sends `token`, or why it
+/// did not. A hub that does not take the token answers with the status 401.
+fn ask(address: SocketAddr, token: Option<&str>) -> Result<Status, ureq::Error> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         .build()
         .into();
-    agent
-        .get(format!("http://{address}/v1/status"))
-        .call()?
-        .body_mut()
-        .read_json()
+    let request = agent.get(format!("http://{address}/v1/status"));
+    let request = match token {
+        Some(token) => request.header("Authorization", format!("Bearer {token}")),
+        None => request,
+    };
+    request.call()?.body_mut().read_json()
 }
 
 fn status() -> Result<(), CliError> {
@@ -118,7 +148,13 @@ fn status() -> Result<(), CliError> {
         tone: None,
         fix: None,
     };
-    let (title, level, rows) = match ask(address) {
+    // A token is sent only to the hub that issued it.
+    let url = format!("http://{address}");
+    let credential = cmd_auth::load()?.filter(|credential| credential.server == url);
+    let token = credential
+        .as_ref()
+        .map(|credential| credential.token.as_str());
+    let (title, level, rows) = match ask(address, token) {
         Ok(status) => {
             let hub = StatusRow {
                 tone: Some(tone(Level::Ok)),
@@ -132,6 +168,16 @@ fn status() -> Result<(), CliError> {
                 row("Version", status.version),
             ];
             ("Hub is running without issues", Level::Ok, rows)
+        }
+        // A hub runs there, and this computer has no token that it takes.
+        Err(ureq::Error::StatusCode(401)) => {
+            let hub = StatusRow {
+                tone: Some(tone(Level::Problem)),
+                ..row("Hub", "Refuses the token of this computer".to_string())
+            };
+            let fix = "Stop the hub and start it again".to_string();
+            let rows = vec![hub, row("Address", url), row("To fix", fix)];
+            ("Hub has a problem", Level::Problem, rows)
         }
         Err(e) => {
             // Nothing listens there, or what does is not a hub.

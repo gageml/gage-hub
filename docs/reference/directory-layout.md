@@ -37,12 +37,14 @@ What the hub and the connector keep is sorted by what becomes of it:
 | ---------- | ----------------------------------------- | ----------------------------------- |
 | `config/`  | What you told Gage                        | You tell it again                   |
 | `data/`    | The record, which nothing else has        | It is gone                          |
-| `secrets/` | Keys, and the secrets that the hub issued | Your computers have to join again   |
+| `secrets/` | Keys and tokens                           | Restart the hub to issue a new token |
 | `cache/`   | What is made from the data                | Gage makes it again                 |
 | `run/`     | What is so only while the hub runs        | Nothing: the hub writes it at start |
 
 To back a hub up, copy `config`, `data`, and `secrets`. You can delete a `cache`
 at any time.
+
+Only your user account can read `hub` and `connector`.
 
 ## The hub
 
@@ -64,7 +66,7 @@ creates it. A computer that has no hub has no `hub` directory.
 │   └── hub.db               your to-dos and labels
 ├── secrets/
 │   ├── key                  the key of the hub
-│   └── issued/              the secrets of the computers that the hub admitted
+│   └── issued/              a hash of each token that the hub issued
 ├── cache/
 │   ├── index/               the index that queries run over
 │   └── results/             the results of queries, for reading by the page
@@ -76,7 +78,8 @@ creates it. A computer that has no hub has no `hub` directory.
 
 :::note
 
-So far the hub uses `config/listen.json`, `data/sessions/`, and `cache/index/`.
+So far the hub uses `config/listen.json`, `data/sessions/`, `secrets/issued/`,
+and `cache/index/`.
 The rest is where each thing goes when the hub has it.
 
 :::
@@ -92,6 +95,8 @@ or sends sessions creates it.
 ├── data/
 │   ├── site-id              what this site is known by, whatever it is called
 │   └── query-history        what you typed at the `gage query` prompt
+├── secrets/
+│   └── credential.json      the token that the hub issued to this computer
 └── cache/
     └── summaries/           the title and the size of each session that was listed
 ```

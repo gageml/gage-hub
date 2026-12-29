@@ -94,7 +94,7 @@ You can also run SQL directly in the terminal:
 gage query "select type, count(type) from message group by type"
 ```
 
-Refer to [Query](query) for details on running queries in Gage.
+Refer to [Query](commands/query) for details on running queries in Gage.
 
 ## MCP
 

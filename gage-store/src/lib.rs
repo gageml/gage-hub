@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequest, Path as UrlPath, Query, Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, put};
@@ -25,12 +25,15 @@ use tracing::{debug, error, info, warn};
 
 use crate::encoding::Encoding;
 use crate::sessions::{Attrs, ChangedSessions, Content, Error, Held, Sessions};
+pub use crate::tokens::Origin;
+use crate::tokens::Tokens;
 pub use crate::user::{HUB_USER, User};
 
 mod encoding;
 pub mod id;
 pub mod query;
 pub mod sessions;
+mod tokens;
 mod user;
 
 /// How much content a client aims to send in one request.
@@ -40,6 +43,9 @@ pub const MAX_CHUNK: usize = 4 * 1024 * 1024;
 /// and one message can be long. It applies to the content both as it is sent
 /// and once decoded.
 pub const MAX_REQUEST: usize = 64 * 1024 * 1024;
+
+/// The most that a request about a token may carry.
+const MAX_AUTH: usize = 16 * 1024;
 
 /// The most the attributes of a session may carry. Those of all sessions of a
 /// user are in memory at once.
@@ -87,6 +93,7 @@ pub fn hub_user() -> User {
 /// What the service needs to answer a request.
 #[derive(Debug)]
 pub struct Store {
+    tokens: Tokens,
     sessions: Sessions,
     cache: PathBuf,
     uploads: Arc<Semaphore>,
@@ -100,10 +107,12 @@ pub struct Store {
 
 impl Store {
     /// The store of the hub whose files are under `root`, which is created
-    /// when missing. The sessions are under `data`, and what is made from
-    /// them is under `cache`.
+    /// when missing. The sessions are under `data`, what is made from them
+    /// is under `cache`, and the tokens that the hub issued are under
+    /// `secrets`.
     pub fn open(root: &Path) -> io::Result<Self> {
         Ok(Self {
+            tokens: Tokens::open(root.join("secrets").join("issued"))?,
             sessions: Sessions::new(&root.join("data"))?,
             cache: root.join("cache"),
             uploads: Arc::new(Semaphore::new(MAX_UPLOADS)),
@@ -214,6 +223,44 @@ impl Store {
         self.sessions.merge(user_id, session)
     }
 
+    /// The user that a request's `Authorization: Bearer <token>` header
+    /// proves, with the token, or 401 when the header is absent or the token
+    /// is not one that the hub issued.
+    pub fn authenticate<'a>(&self, headers: &'a HeaderMap) -> Result<(User, &'a str), StatusCode> {
+        let token = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .ok_or_else(|| refused("no token was sent"))?;
+        let user = self
+            .tokens
+            .user(token)
+            .map_err(|e| failed(StatusCode::INTERNAL_SERVER_ERROR, "reading a token", e))?;
+        let Some(user) = user else {
+            return Err(refused("the token is not an issued one"));
+        };
+        debug!(user = user.login, id = user.id, "authenticated");
+        Ok((user, token))
+    }
+
+    /// Issue a token to `user`, whom the caller knows to be who asks for
+    /// it. `origin` is what is known of the computer that it is for.
+    pub fn issue_token(&self, user: &User, origin: Origin) -> io::Result<String> {
+        let token = self.tokens.issue(user, origin)?;
+        info!(user = user.login, id = user.id, "issued a token");
+        Ok(token)
+    }
+
+    /// The user that `token` proves, or `None` when it is not an issued one.
+    pub fn user(&self, token: &str) -> io::Result<Option<User>> {
+        self.tokens.user(token)
+    }
+
+    /// Make `token` prove nothing from here on, as its holder asks.
+    pub fn revoke(&self, token: &str) -> io::Result<()> {
+        self.tokens.revoke(token)
+    }
+
     /// Have the sessions of the site with the id `site_id` say that it is
     /// called `name`, when the site comes with another name than it was
     /// last known by. A request is served whether or not this is done.
@@ -250,7 +297,7 @@ impl Store {
 
 /// The service that receives requests from a client.
 pub fn service(store: Arc<Store>) -> Router {
-    Router::new()
+    let of_user = Router::new()
         .route("/sessions", get(list_sessions))
         .route(
             "/sessions/{session_type}/{id}",
@@ -262,22 +309,30 @@ pub fn service(store: Arc<Store>) -> Router {
         )
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&store),
-            of_hub_user,
-        ))
+            require_user,
+        ));
+    let auth = get(status)
+        .delete(revoke)
+        .layer(DefaultBodyLimit::max(MAX_AUTH));
+    Router::new()
+        .route("/auth", auth)
+        .merge(of_user)
         .with_state(store)
 }
 
-/// Take a request as one of the user of the hub, and leave the user in the
-/// request's extensions.
+/// Refuse a request that does not prove a user, and leave the user of one
+/// that does in the request's extensions.
 ///
-/// Nothing proves who sends a request yet. A hub listens for its own
-/// computer alone, so who sends one is a program of that computer.
-pub async fn of_hub_user(
+/// This comes before a handler takes the body, which is then in memory, so
+/// that only a user can have the server hold one.
+pub async fn require_user(
     State(store): State<Arc<Store>>,
     mut request: Request,
     next: Next,
-) -> Response {
-    let user = hub_user();
+) -> Result<Response, Response> {
+    let (user, _) = store
+        .authenticate(request.headers())
+        .map_err(IntoResponse::into_response)?;
     let headers = request.headers();
     let told = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
     let site = told(SITE).and_then(sessions::named_site);
@@ -286,7 +341,38 @@ pub async fn of_hub_user(
         store.name_site(&user, id, name);
     }
     request.extensions_mut().insert(user);
-    next.run(request).await
+    Ok(next.run(request).await)
+}
+
+/// Who a token proves the sender to be.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct Status {
+    /// What the user is called.
+    pub login: String,
+}
+
+async fn revoke(
+    State(store): State<Arc<Store>>,
+    headers: HeaderMap,
+) -> Result<StatusCode, Response> {
+    let (user, token) = store
+        .authenticate(&headers)
+        .map_err(IntoResponse::into_response)?;
+    store.revoke(token).map_err(|e| {
+        failed(StatusCode::INTERNAL_SERVER_ERROR, "revoking a token", e).into_response()
+    })?;
+    info!(user = user.login, id = user.id, "revoked a token");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn status(
+    State(store): State<Arc<Store>>,
+    headers: HeaderMap,
+) -> Result<Json<Status>, Response> {
+    let (user, _) = store
+        .authenticate(&headers)
+        .map_err(IntoResponse::into_response)?;
+    Ok(Json(Status { login: user.login }))
 }
 
 /// How a session's attributes are to be taken.
@@ -445,6 +531,12 @@ async fn blocking<T: Send + 'static>(
             failed(StatusCode::INTERNAL_SERVER_ERROR, "storing a session", e).into_response()
         }
     })
+}
+
+/// Log why a request was refused. The token itself is never logged.
+fn refused(reason: &str) -> StatusCode {
+    warn!(reason, "refused");
+    StatusCode::UNAUTHORIZED
 }
 
 /// Log a failure, which the client sees only as `status`.

@@ -47,6 +47,9 @@ struct State {
     is_without_reports: bool,
 }
 
+/// The token that the server takes.
+pub const TOKEN: &str = "t0ken";
+
 pub struct FakeServer {
     url: String,
     state: Arc<Mutex<State>>,
@@ -193,6 +196,13 @@ fn answer(state: &mut State, request: &mut Request) -> (u16, Vec<u8>) {
     let (path, query) = url.split_once('?').unwrap_or((&url, ""));
     let query: BTreeMap<&str, &str> = query.split('&').filter_map(|q| q.split_once('=')).collect();
     let path: Vec<&str> = path.split('/').skip(2).collect();
+    let is_authorized = request
+        .headers()
+        .iter()
+        .any(|h| h.field.equiv("Authorization") && h.value.as_str() == format!("Bearer {TOKEN}"));
+    if !is_authorized {
+        return (401, Vec::new());
+    }
     let known = request
         .headers()
         .iter()

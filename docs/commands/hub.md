@@ -23,8 +23,9 @@ Hub is running at http://127.0.0.1:7433
 Press Ctrl+C to stop it
 ```
 
-The hub accepts requests only from this computer. It does not yet check which
-program is asking, so any program on this computer can read and send sessions.
+The hub accepts requests only from this computer, and only with a token. It
+issues the token to this computer when it starts. See
+[Authentication](../topics/authentication).
 
 When the hub runs in the foreground you can see its logged output.
 

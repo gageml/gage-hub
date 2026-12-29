@@ -253,7 +253,7 @@ pub fn service(engine: Arc<Engine>) -> Router {
         .route("/query", post(query))
         .route_layer(middleware::from_fn_with_state(
             store,
-            gage_store::of_hub_user,
+            gage_store::require_user,
         ))
         .with_state(engine)
 }

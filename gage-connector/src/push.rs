@@ -18,6 +18,7 @@ use crate::wire::{Attrs, Held, MAX_CHUNK, SITE, SITE_ID, Size, display_string};
 /// This site, as it sends sessions to the server.
 pub struct Site<'a> {
     client: &'a Client,
+    token: &'a str,
     name: &'a str,
     /// What the site is known by whatever it is called. One that has no
     /// id is known by its name.
@@ -176,7 +177,9 @@ pub enum Error {
 impl Display for Error {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         match self {
-            Self::NotLoggedIn(server) => write!(f, "not connected to {server}"),
+            Self::NotLoggedIn(server) => {
+                write!(f, "{server} does not take the token of this computer")
+            }
             Self::Deleted => f.write_str("data was deleted from the hub; copying is off"),
             Self::Unavailable(e) | Self::Session(e) => write!(f, "{e:#}"),
         }
@@ -220,9 +223,10 @@ impl From<anyhow::Error> for Error {
 
 impl<'a> Site<'a> {
     /// `deletion` is the one this computer knows of, when it knows any.
-    pub fn new(client: &'a Client, name: &'a str, deletion: Option<i64>) -> Self {
+    pub fn new(client: &'a Client, token: &'a str, name: &'a str, deletion: Option<i64>) -> Self {
         Self {
             client,
+            token,
             name,
             id: None,
             url: client.url("sessions"),
@@ -285,7 +289,7 @@ impl<'a> Site<'a> {
     /// it.
     pub fn held(&self) -> Result<Vec<Held>, Error> {
         let request = self.announce(self.client.agent().get(&self.url));
-        let response = request.call();
+        let response = request.header("Authorization", self.bearer()).call();
         let mut response = self.checked(response)?;
         self.accepts_zstd.set(accepts_zstd(response.headers()));
         if let Some(last) = deletion(response.headers()) {
@@ -493,7 +497,9 @@ impl<'a> Site<'a> {
     ) -> Result<(), Error> {
         let url = format!("{}/{}/{id}", self.url, attrs.session_type);
         let mut request = self.announce(self.client.agent().put(url));
-        request = request.query("restart", restart.to_string());
+        request = request
+            .query("restart", restart.to_string())
+            .header("Authorization", self.bearer());
         if let Some(deletion) = self.deletion.get() {
             request = request.header(DELETION, deletion.to_string());
         }
@@ -533,7 +539,9 @@ impl<'a> Site<'a> {
         if let Some(cursor) = &cursor {
             request = request.query("cursor", cursor);
         }
-        request = request.header("Content-Type", "application/octet-stream");
+        request = request
+            .header("Authorization", self.bearer())
+            .header("Content-Type", "application/octet-stream");
         if let Some(deletion) = self.deletion.get() {
             request = request.header(DELETION, deletion.to_string());
         }
@@ -568,6 +576,10 @@ impl<'a> Site<'a> {
             held.attrs.cursor = cursor;
         }
         Ok(size.size)
+    }
+
+    fn bearer(&self) -> String {
+        format!("Bearer {}", self.token)
     }
 
     /// The response, when it is a success.
@@ -723,7 +735,7 @@ mod tests {
 
     use super::*;
     use crate::config::Config;
-    use crate::fake_server::{FakeServer, Waiting};
+    use crate::fake_server::{FakeServer, TOKEN, Waiting};
 
     const ID: &str = "dad2cbe4-bbf8-4166-a5b3-5d1827c0f475";
 
@@ -757,7 +769,7 @@ mod tests {
     fn a_session_is_sent_then_only_what_changed() {
         let (server, home) = (FakeServer::start(), tempfile::tempdir().unwrap());
         let client = server.client();
-        let site = Site::new(&client, "ada@box", None);
+        let site = Site::new(&client, TOKEN, "ada@box", None);
         let push = |content: &[u8]| {
             let (source, session) = session(home.path(), content);
             let mut held = first(&site);
@@ -792,9 +804,9 @@ mod tests {
         let server = FakeServer::start();
         let client = server.client();
         assert_eq!(server.site(), None);
-        first(&Site::new(&client, "ada@box", None));
+        first(&Site::new(&client, TOKEN, "ada@box", None));
         assert_eq!(server.site().as_deref(), Some(r#"%"ada@box""#));
-        first(&Site::new(&client, "büro", None));
+        first(&Site::new(&client, TOKEN, "büro", None));
         assert_eq!(server.site().as_deref(), Some(r#"%"b%c3%bcro""#));
     }
 
@@ -805,7 +817,7 @@ mod tests {
             let (server, home) = (FakeServer::start(), tempfile::tempdir().unwrap());
             server.accept_zstd(accepts_zstd);
             let client = server.client();
-            let site = Site::new(&client, "ada@box", None);
+            let site = Site::new(&client, TOKEN, "ada@box", None);
             let (source, session) = session(home.path(), &content);
             let mut held = first(&site);
             let pushed = site.push(&source, &session, &mut held).unwrap();
@@ -824,7 +836,7 @@ mod tests {
     fn a_server_that_stores_compressed_bytes_is_noticed() {
         let (server, home) = (FakeServer::start(), tempfile::tempdir().unwrap());
         let client = server.client();
-        let site = Site::new(&client, "ada@box", None);
+        let site = Site::new(&client, TOKEN, "ada@box", None);
         let (source, session) = session(home.path(), &[b'a'; 1000]);
         let mut held = first(&site);
         server.accept_zstd(false);
@@ -861,7 +873,7 @@ mod tests {
     fn a_push_that_was_cut_off_resumes() {
         let (server, home) = (FakeServer::start(), tempfile::tempdir().unwrap());
         let client = server.client();
-        let site = Site::new(&client, "ada@box", None);
+        let site = Site::new(&client, TOKEN, "ada@box", None);
         let (source, session) = session(home.path(), b"0123456789");
         site.push(&source, &session, &mut None).unwrap();
         server.truncate_all(4);
@@ -874,7 +886,7 @@ mod tests {
     fn the_standing_says_what_a_push_would_do() {
         let (server, home) = (FakeServer::start(), tempfile::tempdir().unwrap());
         let client = server.client();
-        let site = Site::new(&client, "box", None);
+        let site = Site::new(&client, TOKEN, "box", None);
         let (source, found) = session(home.path(), b"0123456789");
         let standing_of =
             |session: &Session, name| standing(&source, session, first(&site).as_ref(), name);
@@ -892,7 +904,7 @@ mod tests {
     fn the_standing_of_records_has_no_size() {
         let (server, waiting) = (FakeServer::start(), Waiting::new());
         let client = server.client();
-        let site = Site::new(&client, "box", None);
+        let site = Site::new(&client, TOKEN, "box", None);
         let source = Source {
             name: "waiting".to_string(),
             collector: waiting,
@@ -915,10 +927,10 @@ mod tests {
         let client = server.client();
         let (source, session) = session(home.path(), b"0123456789");
         let mut held = None;
-        Site::new(&client, "ada@box", None)
+        Site::new(&client, TOKEN, "ada@box", None)
             .push(&source, &session, &mut held)
             .unwrap();
-        let site = Site::new(&client, "box", None);
+        let site = Site::new(&client, TOKEN, "box", None);
         let pushed = site.push(&source, &session, &mut held).unwrap();
         assert_eq!(pushed, Pushed::Relabeled);
         let held = first(&site).unwrap();
@@ -977,7 +989,7 @@ mod tests {
     fn a_compressed_session_is_sent_as_its_content_and_not_again_once_held() {
         let (server, home) = (FakeServer::start(), tempfile::tempdir().unwrap());
         let client = server.client();
-        let site = Site::new(&client, "ada@box", None);
+        let site = Site::new(&client, TOKEN, "ada@box", None);
         let source = Source {
             name: "codex".to_string(),
             collector: &collect::codex::Codex,
@@ -1037,7 +1049,7 @@ mod tests {
         // Not seen before it was compressed
         let (server, home) = (FakeServer::start(), tempfile::tempdir().unwrap());
         let client = server.client();
-        let site = Site::new(&client, "ada@box", None);
+        let site = Site::new(&client, TOKEN, "ada@box", None);
         let source = Source {
             root: home.path().to_path_buf(),
             ..source
@@ -1054,5 +1066,14 @@ mod tests {
         let pushed = site.push(&source, &session, &mut None).unwrap();
         assert_eq!(sent(pushed).bytes, content.len() as u64);
         assert_eq!(server.content("codex", ID).unwrap(), content.as_bytes());
+    }
+
+    #[test]
+    fn a_token_that_the_server_does_not_take_is_refused() {
+        let server = FakeServer::start();
+        let client = server.client();
+        let refused = Site::new(&client, "wrong", "ada@box", None).held();
+        assert!(matches!(refused, Err(Error::NotLoggedIn(_))), "{refused:?}");
+        assert!(Site::new(&client, TOKEN, "ada@box", None).held().is_ok());
     }
 }

@@ -17,6 +17,7 @@ cliclack = "0.5"
 console = "0.16"
 gage-connector = { path = "../gage-connector" }
 gage-hub = { path = "../gage-hub" }
+gethostname = "1"
 indicatif = "0.18"
 rustyline = "17"
 serde = { workspace = true }

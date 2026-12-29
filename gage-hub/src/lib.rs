@@ -5,8 +5,10 @@
 //! connector sends sessions to, `/v1/query` is what runs SQL over them, and
 //! `/v1/status` is what `gage hub status` asks.
 //!
-//! Nothing proves who sends a request yet. A hub listens for its own
-//! computer alone, so who sends one is a program of that computer.
+//! Every request has to carry a token that the hub issued, as
+//! `Authorization: Bearer <token>`. A hub issues one to its own computer
+//! when it starts (see [`Hub::issue_token`]). Only the user of the hub can
+//! read what it keeps.
 //!
 //! What a hub keeps is under one directory, its root, by what becomes of
 //! it:
@@ -21,17 +23,19 @@
 //!
 //! `config`, `data`, and `cache` are used so far.
 
-use std::fs;
+use std::fs::{self, DirBuilder};
 use std::io;
 use std::net::{SocketAddr, TcpListener};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::routing::get;
-use axum::{Json, Router};
+use axum::{Json, Router, middleware};
 use gage_query::{Engine, SQLITE_HEAP_BYTES, limit_sqlite_heap, spawn_indexer};
-use gage_store::Store;
+use gage_store::{Origin, Store};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Runtime;
 use tracing::info;
@@ -108,7 +112,7 @@ impl Hub {
     /// The hub that keeps what it has under `root`, which is made when it
     /// is not there. `version` is that of the program that runs it.
     pub fn open(root: &Path, version: &str) -> io::Result<Self> {
-        fs::create_dir_all(root)?;
+        create_private_dir(root)?;
         let store = Arc::new(Store::open(root)?);
         limit_sqlite_heap(SQLITE_HEAP_BYTES);
         let engine = Arc::new(Engine::new(Arc::clone(&store)));
@@ -118,6 +122,18 @@ impl Hub {
             store,
             engine,
         })
+    }
+
+    /// Issue a token to a computer of the user, which it sends with each
+    /// request from then on. `name` is what the computer is called.
+    pub fn issue_token(&self, name: Option<&str>) -> io::Result<String> {
+        let origin = Origin::computer(name, None);
+        self.store.issue_token(&gage_store::hub_user(), origin)
+    }
+
+    /// Whether `token` is one that this hub issued.
+    pub fn has_token(&self, token: &str) -> io::Result<bool> {
+        Ok(self.store.user(token)?.is_some())
     }
 
     fn router(&self) -> Router {
@@ -132,8 +148,11 @@ impl Hub {
                 sessions: sessions.map_or(0, |sessions| sessions.len()),
             })
         };
+        let of_user =
+            middleware::from_fn_with_state(Arc::clone(&self.store), gage_store::require_user);
         let v1 = Router::new()
             .route("/status", get(move || async move { status() }))
+            .route_layer(of_user)
             .merge(gage_store::service(Arc::clone(&self.store)))
             .merge(gage_query::service(Arc::clone(&self.engine)));
         Router::new().nest("/v1", v1)
@@ -153,6 +172,20 @@ impl Hub {
                 .await
         })
     }
+}
+
+/// Create `dir` and those above it that are missing, for its user alone
+/// where the system keeps who may read a directory. One that is there is
+/// made to be for its user alone.
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(dir)?;
+    #[cfg(unix)]
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    Ok(())
 }
 
 /// Returns when the program is interrupted, as with Ctrl+C.
@@ -190,11 +223,15 @@ mod tests {
         let root = tempdir("status");
         let hub = Hub::open(&root, "1.2.3").unwrap();
         assert!(root.is_dir());
+        let token = hub.issue_token(Some("box")).unwrap();
+        assert!(hub.has_token(&token).unwrap());
+        assert!(!hub.has_token("gage_other").unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         // It serves until the tests end.
         thread::spawn(move || hub.serve(listener));
         let said: Status = ureq::get(format!("http://{address}/v1/status"))
+            .header("Authorization", format!("Bearer {token}"))
             .call()
             .unwrap()
             .body_mut()
@@ -225,6 +262,7 @@ mod tests {
 
         let root = dir.path().join("hub");
         let hub = Hub::open(&root, "1.2.3").unwrap();
+        let token = hub.issue_token(Some("box")).unwrap();
         let store = Arc::clone(&hub.store);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -232,7 +270,7 @@ mod tests {
         thread::spawn(move || hub.serve(listener));
 
         let client = Client::new(&format!("http://{address}"));
-        let site = Site::new(&client, "ada@box", None);
+        let site = Site::new(&client, &token, "ada@box", None);
         assert_eq!(site.held().unwrap(), []);
         let spec = format!("claude:{}", dir.path().join("claude").display());
         let source = collect::resolve(&Config::default(), Some(&spec)).unwrap();
@@ -259,5 +297,59 @@ mod tests {
         let mut stored = store.content(user.id, &kept).unwrap();
         io::Read::read_to_string(&mut stored, &mut read).unwrap();
         assert_eq!(read, content);
+    }
+
+    #[test]
+    fn nothing_is_answered_without_a_token_that_the_hub_issued() {
+        let root = tempdir("auth");
+        let hub = Hub::open(&root, "1.2.3").unwrap();
+        let token = hub.issue_token(None).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        // It serves until the tests end.
+        thread::spawn(move || hub.serve(listener));
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let status = |method: &str, path: &str, token: Option<&str>| {
+            let url = format!("http://{address}{path}");
+            let bearer = token.map(|token| format!("Bearer {token}"));
+            let answer = match method {
+                "GET" => {
+                    let request = agent.get(&url);
+                    match &bearer {
+                        Some(bearer) => request.header("Authorization", bearer).call(),
+                        None => request.call(),
+                    }
+                }
+                _ => {
+                    let request = agent.post(&url);
+                    let query = serde_json::json!({"sql": "select 1", "format": "csv"});
+                    match &bearer {
+                        Some(bearer) => request.header("Authorization", bearer).send_json(query),
+                        None => request.send_json(query),
+                    }
+                }
+            };
+            answer.unwrap().status().as_u16()
+        };
+        for (method, path) in [
+            ("GET", "/v1/status"),
+            ("GET", "/v1/auth"),
+            ("GET", "/v1/sessions"),
+            ("POST", "/v1/query"),
+        ] {
+            assert_eq!(status(method, path, None), 401, "{method} {path}");
+            assert_eq!(status(method, path, Some("gage_other")), 401, "{path}");
+            assert_eq!(status(method, path, Some(&token)), 200, "{method} {path}");
+        }
+        #[cfg(unix)]
+        {
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&root), 0o700);
+            assert_eq!(mode(&root.join("secrets/issued")), 0o700);
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 }

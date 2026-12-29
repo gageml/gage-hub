@@ -63,6 +63,13 @@ pub struct Size {
     pub size: u64,
 }
 
+/// Who a token proves the sender to be.
+#[derive(Serialize, Deserialize)]
+pub struct Status {
+    /// What the hub calls the user.
+    pub login: String,
+}
+
 /// A request to run a query.
 #[derive(Serialize, Deserialize)]
 pub struct Query {

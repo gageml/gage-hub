@@ -78,7 +78,9 @@ fn dir_of(cache: &Path, source: &Source) -> PathBuf {
 
 /// Where the summaries of every source are kept.
 pub fn cache_dir() -> PathBuf {
-    site::cache_dir().join("summaries")
+    // A directory that cannot be made is found when a summary is kept.
+    let cache = site::cache_dir().unwrap_or_else(|_| site::root().join("cache"));
+    cache.join("summaries")
 }
 
 /// The summaries of `wanted`, in its order. Those that are not kept as the

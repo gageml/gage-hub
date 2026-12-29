@@ -15,6 +15,7 @@ use gage_connector::push::{self, Pushed, Sent, Site};
 use gage_connector::site;
 use gage_connector::wire::Held;
 
+use crate::cmd_auth;
 use crate::error::CliError;
 use crate::progress;
 use crate::summary;
@@ -273,9 +274,12 @@ fn list_stored(client: &Client, args: &ListArgs) -> anyhow::Result<()> {
 
 /// The sessions the hub has.
 pub fn held(client: &Client) -> anyhow::Result<Vec<Held>> {
+    let credential = cmd_auth::credential(client)?;
     let site = Config::load(&config::path())?.site()?;
     let id = site::id().context("reading the id of this site")?;
-    Ok(Site::new(client, &site, None).identified(id).held()?)
+    Ok(Site::new(client, &credential.token, &site, None)
+        .identified(id)
+        .held()?)
 }
 
 #[derive(Args)]
@@ -331,8 +335,9 @@ fn push(client: &Client, args: &PushArgs) -> Result<(), CliError> {
     } else {
         named(found, &args.sessions)?
     };
+    let credential = cmd_auth::credential(client)?;
     let site_name = config.site()?;
-    let site = Site::new(client, &site_name, None)
+    let site = Site::new(client, &credential.token, &site_name, None)
         .identified(site::id().context("reading the id of this site")?);
     let mut held: HashMap<_, _> = site
         .held()

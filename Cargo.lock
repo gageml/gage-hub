@@ -626,6 +626,7 @@ dependencies = [
  "console",
  "gage-connector",
  "gage-hub",
+ "gethostname",
  "indicatif",
  "libc",
  "rustyline",
@@ -718,9 +719,11 @@ name = "gage-store"
 version = "0.6.0"
 dependencies = [
  "axum",
+ "getrandom 0.4.4",
  "http-body-util",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "tower",
