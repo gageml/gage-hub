@@ -26,6 +26,10 @@ install-bin:
     cargo build --locked --profile local -p gage-cli
     install -Dm755 -t "$HOME/.local/bin" target/local/gage
 
+# Install a release version to ~/.local/bin
+install-rel: build-release
+    install -Dm755 -t "$HOME/.local/bin" target/release/gage
+
 # The docs are the Markdown files in docs, shown with Rspress. A page
 # that is open reloads when its file is saved. Needs Node and pnpm.
 #
