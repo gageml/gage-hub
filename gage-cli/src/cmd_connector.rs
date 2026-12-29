@@ -233,6 +233,18 @@ fn service_state() -> anyhow::Result<State> {
     service::CONNECTOR.state()
 }
 
+/// What a computer that just joined a hub is told to run, so that its
+/// sessions are copied: the connector as a service, which is installed
+/// first where it is not.
+pub fn next_step() -> String {
+    let what = "to copy the sessions of this computer";
+    match service_state() {
+        Ok(State::Running) => format!("Use 'gage connector restart' {what}."),
+        Ok(State::Stopped) => format!("Use 'gage connector start' {what}."),
+        _ => format!("Use 'gage connector install' and then 'gage connector start' {what}."),
+    }
+}
+
 /// The error of a command for the service when a connector runs in a
 /// terminal, or in the hub.
 fn in_terminal() -> anyhow::Error {

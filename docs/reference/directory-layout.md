@@ -66,6 +66,7 @@ creates it. A computer that has no hub has no `hub` directory.
 │   └── hub.db               your to-dos and labels
 ├── secrets/
 │   ├── key                  the key of the hub
+│   ├── account.json         the login of the hub at gage.io, for the relay
 │   └── issued/              a hash of each token that the hub issued
 ├── cache/
 │   ├── index/               the index that queries run over
@@ -82,7 +83,8 @@ creates it. A computer that has no hub has no `hub` directory.
 So far the hub uses `config/listen.json`, `data/sessions/`, `secrets/issued/`,
 `cache/index/`, `cache/results/`, and `run/hub.log`. For the computers that
 [join](../commands/join) it uses `secrets/key`, `data/sites/`,
-`run/listening.json`, and `run/invites/`.
+`run/listening.json`, and `run/invites/`. With a relay it also uses
+`config/relay.json`, `run/relayed.json`, and `secrets/account.json`.
 The rest is where each thing goes when the hub has it.
 
 :::

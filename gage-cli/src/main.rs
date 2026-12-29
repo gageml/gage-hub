@@ -28,6 +28,7 @@ mod launchd;
 mod link;
 mod program;
 mod progress;
+mod relay_login;
 mod server;
 mod service;
 mod stop;

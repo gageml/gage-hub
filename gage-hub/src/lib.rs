@@ -27,6 +27,7 @@
 //! that computer joined with a ticket. A ticket is good once, and for a few
 //! minutes. What the hub keeps for this is in [`net`].
 
+pub mod account;
 pub mod net;
 
 use std::fs::{self, DirBuilder};
@@ -197,8 +198,13 @@ impl Hub {
             service: self.router(),
             store: Arc::clone(&self.store),
         };
-        // What a hub that ran before said of where it listens is not so now.
+        // A hub that is logged in at the server of its relay says there
+        // which computers it has, now and from time to time.
+        account::keep_told(&self.root);
+        // What a hub that ran before said of where it listens, and of its
+        // relay, is not so now.
         net::forget_listening(&self.root)?;
+        net::forget_relayed(&self.root)?;
         Runtime::new()?.block_on(async move {
             let listener = tokio::net::TcpListener::from_std(listener)?;
             let address = listener.local_addr()?;
@@ -245,13 +251,14 @@ impl Others {
         // Whether it could not listen, so that it is not tried each time.
         let mut has_failed = false;
         // How many times in a row there was no use for it. A computer that
-        // joins is for a moment neither invited nor joined.
-        let mut unwanted = 0;
+        // joins is for a moment neither invited nor joined, so it takes
+        // some to stop listening. A hub that starts has had no use yet.
+        let mut unwanted = OTHERS_GRACE;
         loop {
             unwanted = if net::has_others(&self.root) {
                 0
             } else {
-                unwanted + 1
+                unwanted.saturating_add(1)
             };
             let is_wanted = unwanted < OTHERS_GRACE;
             if open.as_ref().is_some_and(|(_, task)| task.is_finished()) {
@@ -307,15 +314,24 @@ impl Others {
                 warn!("hub address not saved; tickets unavailable: {e}");
             }
         };
+        // The relay is as the hub is told when it starts to listen, so one
+        // that it is told later is used from the next invite on.
+        let relay = net::relay(&self.root);
+        let relayed_root = self.root.clone();
+        let relayed = move |relayed: gage_net::Relayed| {
+            if let Err(e) = net::keep_relayed(&relayed_root, &relayed) {
+                warn!("relay state not saved: {e}");
+            }
+        };
         let (end, ended) = tokio::sync::oneshot::channel::<()>();
         let served = gage_net::serve(
             self.key.clone(),
             port,
-            None,
+            relay,
             service,
             admission,
             listening,
-            |_| {},
+            relayed,
             // It ends when it is told to, or when nothing can tell it.
             async move { drop(ended.await) },
         );
@@ -340,6 +356,9 @@ impl Others {
         drop(tokio::time::timeout(CLOSE_TIME, task).await);
         if let Err(e) = net::forget_listening(&self.root) {
             warn!("hub address not forgotten: {e}");
+        }
+        if let Err(e) = net::forget_relayed(&self.root) {
+            warn!("relay state not forgotten: {e}");
         }
         info!("no longer listening for joined computers");
     }

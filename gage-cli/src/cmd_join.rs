@@ -12,6 +12,7 @@ use gage_connector::site;
 use gage_net::{PairReply, Ticket};
 use tokio::runtime::Runtime;
 
+use crate::cmd_connector;
 use crate::cmd_hub;
 use crate::error::CliError;
 use crate::link::{self, Joined};
@@ -37,7 +38,7 @@ pub fn run(ticket: &str) -> Result<(), CliError> {
     }
     let hub = join(ticket)?;
     println!("Joined hub {hub}");
-    println!("Use 'gage connector start --foreground' to copy the sessions of this computer.");
+    println!("{}", cmd_connector::next_step());
     Ok(())
 }
 
@@ -108,6 +109,19 @@ fn join(ticket: Ticket) -> anyhow::Result<String> {
         .and_then(|config| config.site())
         .context("naming this site")?;
     let site_id = site::id().context("making the id of this site")?;
+    // A relay that serves only those who are known to it is shown the pass
+    // of the ticket first, so that it lets this computer reach the hub.
+    let mut ticket = ticket;
+    if let Some(relay) = &mut ticket.hub.relay {
+        gage_hub::account::show_pass(relay, &key.id(), &name).map_err(|e| {
+            guided(
+                format!("the relay does not serve this computer: {e}"),
+                NEW_TICKET,
+            )
+        })?;
+        // It was good once, and is of no use from here on.
+        relay.pass = None;
+    }
     let runtime = Runtime::new().context("starting to join")?;
     let reply = runtime
         .block_on(gage_net::join(&key, &ticket, Some(name), Some(site_id)))

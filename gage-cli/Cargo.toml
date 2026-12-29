@@ -19,6 +19,7 @@ gage-connector = { path = "../gage-connector" }
 gage-hub = { path = "../gage-hub" }
 gage-net = { path = "../gage-net" }
 gethostname = "1"
+getrandom = { version = "0.4", features = ["std"] }
 indicatif = "0.18"
 rustyline = "17"
 serde = { workspace = true }
@@ -26,6 +27,8 @@ serde_json = { workspace = true }
 sha2 = "0.11"
 tabled = { version = "0.22", features = ["ansi"] }
 textwrap = "0.16"
+# What the browser brings the answer of a login to.
+tiny_http = "0.12"
 tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
 toml_edit = "0.25"
 ureq = { workspace = true }

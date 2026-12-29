@@ -17,7 +17,7 @@ it and run it on the other computer.
 
 ```text
 Joined hub 95955962bb
-Use 'gage connector start --foreground' to copy the sessions of this computer.
+Use 'gage connector install' and then 'gage connector start' to copy the sessions of this computer.
 ```
 
 A ticket is good once, and for ten minutes.
@@ -27,20 +27,17 @@ once you run [`gage mcp install`](mcp).
 
 ### What to run next
 
-Start a connector. It copies the sessions of this computer to the hub:
-
-```shell
-gage connector start --foreground
-```
-
-On a joined computer the connector does a second job. It carries every request
-from this computer to the hub. Your agents reach the hub only while a connector
-runs, so you will want to install it as a service:
+Install the connector as a service and start it. It copies the sessions of this
+computer to the hub:
 
 ```shell
 gage connector install
 gage connector start
 ```
+
+On a joined computer the connector does a second job. It carries every request
+from this computer to the hub. Your agents reach the hub only while the
+connector runs, which is why it runs as a service.
 
 See [`gage connector`](connector).
 

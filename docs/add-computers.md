@@ -13,7 +13,9 @@ hub. So an agent on your laptop can read what an agent did on your desktop.
 - A hub that is running. See [Manual setup](manual-setup).
 - Gage [installed](install) on the other computer.
 - A way for the other computer to reach the hub's computer. Two computers on the
-  same network can. So can two user accounts on one computer.
+  same network can. So can two user accounts on one computer. For computers on
+  different networks, set up a relay first. See
+  [Computers on different networks](#computers-on-different-networks).
 
 ## Invite the other computer
 
@@ -55,14 +57,18 @@ The first computer says that the other one joined, and `gage hub invite` ends.
 
 ## Copy sessions
 
-Still on the other computer, start a connector:
+Still on the other computer, install the connector as a service and start it:
 
 ```shell
-gage connector start --foreground --new
+gage connector install --new
+gage connector start
 ```
 
 `--new` copies only what changes from now on. Use `--days N` to also copy the
 last few days, or neither to copy everything.
+
+The connector then starts each time you log in. See
+[`gage connector`](commands/connector).
 
 On a computer that joined, the connector does two jobs. It copies sessions, and
 it carries every request from that computer to the hub. Agents there reach the
@@ -102,18 +108,6 @@ gage mcp install
 
 Start a new session there and ask about work you did on the first computer.
 
-## Keep it running
-
-When the connector works in the foreground, stop it with Ctrl+C and install it
-as a service:
-
-```shell
-gage connector install --new
-gage connector start
-```
-
-It then starts each time you log in. See [`gage connector`](commands/connector).
-
 ## Remove a computer
 
 On the other computer, stop the connector and leave:
@@ -132,6 +126,62 @@ it. Use the key that `gage hub sites` shows:
 ```shell
 gage hub remove 5dddae91b9
 ```
+
+## Computers on different networks
+
+A computer on another network usually can't reach the hub's computer. The hub is
+behind a home router or a firewall. A relay fixes this. It's a server that both
+computers can reach, and it passes what one sends to the other.
+
+**The relay can't read your sessions.** Everything is encrypted between the keys
+of the two computers before it's sent.
+
+### Use the gage.io relay
+
+On the hub's computer, run:
+
+```shell
+gage hub relay login
+```
+
+This opens a browser. Log in and approve the hub. The hub then uses the gage.io
+relay, and so does each computer you invite from then on.
+
+If the hub runs in a terminal, restart it. A hub that runs as a service is
+restarted for you.
+
+Then invite and join as above. A computer that joined before you logged in keeps
+reaching the hub directly. To have it use the relay, invite it again.
+
+To stop using the relay:
+
+```shell
+gage hub relay logout
+```
+
+### Use your own relay
+
+You can run the `iroh-relay` server of
+[iroh](https://github.com/n0-computer/iroh) on a computer that both can reach,
+and give it to the hub:
+
+```shell
+gage hub start --relay https://relay.example.com --relay-token <token>
+gage hub restart
+```
+
+See [`gage hub start`](commands/hub).
+
+### Check the relay
+
+`gage hub status` on the hub's computer has a Relay row:
+
+```text
+│ ✓  Relay     https://relay.gage.io (connected)
+```
+
+The hub connects to its relay only while an invite is good or a computer has
+joined. Until then the row says "not in use".
 
 ## How the computers talk
 

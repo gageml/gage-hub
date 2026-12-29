@@ -127,6 +127,9 @@ The first start creates the directory of the hub, `~/.gage/hub`. See
 | `--no-connector`       | Run no connector, whatever the config says                      |
 | `--new`                | With a connector: only send sessions that change from now on    |
 | `-d`, `--days <N>`     | With a connector: only send the last N days, and what changes   |
+| `--relay <URL>`        | Use this relay for computers that can't reach the hub directly  |
+| `--relay-token <TOKEN>`| The token that the relay asks for                               |
+| `--no-relay`           | Use no relay from now on                                        |
 | `-h`, `--help`         | Show help                                                       |
 
 The connector options are for `--foreground`. A hub that runs as a service takes
@@ -141,6 +144,32 @@ Run the hub on a different port:
 
 ```shell
 gage hub start --foreground --listen 127.0.0.1:8000
+```
+
+### Use a relay
+
+A relay passes what a computer sends to the hub when that computer can't reach
+the hub directly. The relay can't read what it passes. See
+[Add computers](../add-computers#computers-on-different-networks).
+
+The easy way to have one is [`gage hub relay login`](#gage-hub-relay). To use a
+relay of your own, name it:
+
+```shell
+gage hub start --relay https://relay.example.com --relay-token <token>
+```
+
+Gage remembers the relay. A hub that is already running uses it once you run
+`gage hub restart`. Every invite from then on carries the relay, so the computer
+that joins uses it too.
+
+`--relay-token` is a secret that you set in your relay's configuration, so that
+it serves only those who have it. Leave it out when your relay asks for none.
+
+To stop using the relay:
+
+```shell
+gage hub start --no-relay
 ```
 
 ### Run a connector in the hub
@@ -308,6 +337,31 @@ stops working. The sessions it sent stay on the hub. To add it again, run
 
 A computer can also remove itself with [`gage leave`](join).
 
+## `gage hub relay`
+
+Use the gage.io relay, so that computers on other networks can reach the hub.
+
+```shell
+gage hub relay login
+gage hub relay logout
+```
+
+`gage hub relay login` opens a browser, where you log in and approve the hub.
+The hub then uses the gage.io relay, and so does each computer that you invite.
+
+```text
+Logged in as ada. Relay: https://relay.gage.io
+```
+
+A hub that runs as a service is restarted. If the hub runs in a terminal, the
+command tells you to restart it.
+
+gage.io can't read your sessions. It is told the keys and the names of your
+computers, so that the relay serves only them.
+
+`gage hub relay logout` logs the hub out. Computers then reach the hub only
+where they can directly.
+
 ## `gage hub status`
 
 Show whether the hub runs, where, and whether it is installed as a service.
@@ -344,6 +398,15 @@ can test for a hub:
 │       Service   Not installed  │
 ╰────────────────────────────────╯
 ```
+
+When the hub was told to use a relay, a Relay row shows it:
+
+| Relay                        | What it means                                           |
+| ---------------------------- | ------------------------------------------------------- |
+| `<url>` (connected)          | Computers on other networks can reach the hub           |
+| `<url>` (connecting)         | The hub just began to listen for other computers        |
+| `<url>` (not connected: …)   | The relay refused the hub or can't be reached. A problem |
+| `<url>` (not in use)         | No computer is invited or joined, so the hub needs none |
 
 The Service row is one of:
 

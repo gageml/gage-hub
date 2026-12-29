@@ -27,6 +27,7 @@ use crate::dialog::{self, DialogError, DialogResult};
 use crate::error;
 use crate::error::CliError;
 use crate::link;
+use crate::relay_login;
 use crate::service::{self, State};
 use crate::stop;
 use crate::table::{self, StatusLine, StatusRow};
@@ -91,6 +92,37 @@ pub enum HubCommand {
         /// Start of the key of the computer, as 'gage hub sites' shows it
         key: String,
     },
+
+    /// Use the relay of gage.io, so that computers reach the hub anywhere
+    ///
+    /// A relay passes what a computer sends to the hub when the computer
+    /// cannot reach the hub directly, as when the hub is behind a home
+    /// router. What they send is encrypted between them, and the relay
+    /// cannot read it.
+    Relay {
+        #[command(subcommand)]
+        command: RelayCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum RelayCommand {
+    /// Log the hub in, and use the relay from then on
+    ///
+    /// Opens a browser, where you log in and approve the hub. The relay
+    /// then serves the hub and each computer that joins it. A hub that
+    /// runs as a service is restarted.
+    Login {
+        /// Server to log in at
+        #[arg(long, value_name = "URL", default_value = gage_hub::account::SERVER)]
+        server: String,
+    },
+
+    /// Log the hub out, and use the relay no longer
+    ///
+    /// Computers then reach the hub only where they can directly. A hub
+    /// that runs as a service is restarted.
+    Logout,
 }
 
 #[derive(Args)]
@@ -141,6 +173,19 @@ pub struct StartArgs {
     #[command(flatten)]
     from: FromArgs,
 
+    /// Relay through which computers that cannot reach this one reach the
+    /// hub [default: as before, or none]
+    #[arg(long, value_name = "URL", conflicts_with = "no_relay")]
+    relay: Option<String>,
+
+    /// Token that the relay asks for
+    #[arg(long, value_name = "TOKEN", requires = "relay")]
+    relay_token: Option<String>,
+
+    /// Use no relay from now on
+    #[arg(long)]
+    no_relay: bool,
+
     /// What the service itself runs
     #[arg(long, hide = true, conflicts_with = "foreground")]
     service: bool,
@@ -157,6 +202,10 @@ pub fn run(command: &HubCommand, version: &str) -> Result<(), CliError> {
         HubCommand::Invite { address } => invite(address),
         HubCommand::Sites => Ok(sites()?),
         HubCommand::Remove { key } => Ok(remove(key)?),
+        HubCommand::Relay { command } => match command {
+            RelayCommand::Login { server } => relay_login(server),
+            RelayCommand::Logout => Ok(relay_logout()?),
+        },
     }
 }
 
@@ -186,7 +235,7 @@ fn check_not_joined() -> anyhow::Result<()> {
 fn sites() -> anyhow::Result<()> {
     let joined = gage_hub::net::joined(&root()).context("reading the computers that joined")?;
     if joined.is_empty() {
-        println!("No computer joined");
+        println!("No joined sites");
         return Ok(());
     }
     let rows = joined.iter().map(|joined| {
@@ -206,6 +255,69 @@ fn remove(key: &str) -> anyhow::Result<()> {
         ));
     };
     println!("Removed {} ({})", removed.name, short(&removed.key));
+    // The relay no longer serves it either. A hub that runs says so again
+    // in a while, when the server did not answer now.
+    if let Err(e) = gage_hub::account::tell(&root()) {
+        eprintln!("The relay server was not told: {e}");
+    }
+    Ok(())
+}
+
+/// What to say when the server of the relay did not do what was asked.
+fn relay_problem(problem: gage_hub::account::Problem) -> anyhow::Error {
+    use gage_hub::account::Problem;
+    match problem {
+        Problem::NotLoggedIn => guided(
+            "the relay login is no longer valid",
+            "Run 'gage hub relay login'.",
+        ),
+        problem => anyhow::anyhow!("relay server: {problem}"),
+    }
+}
+
+fn relay_login(server: &str) -> Result<(), CliError> {
+    dialog::run("Use the relay", || {
+        check_not_joined()?;
+        let root = root();
+        // The key of a hub that never ran is made now, to be told.
+        gage_hub::net::key(&root).context("making the key of the hub")?;
+        let account = relay_login::log_in(server)?;
+        gage_hub::account::keep(&root, &account).context("keeping the login")?;
+        let told = gage_hub::account::tell(&root).map_err(relay_problem)?;
+        let Some((relay, _)) = told else {
+            return Err(anyhow::anyhow!("the login was not kept").into());
+        };
+        let text = format!("Logged in as {}. Relay: {}", account.login, relay.url);
+        if apply_relay(&root)? {
+            Ok(text.into())
+        } else {
+            Ok(format!("{text}\nRestart the hub to use the relay.").into())
+        }
+    })
+}
+
+/// Have the hub under `root` use the relay that it was just told, or none.
+/// A hub that runs as a service is restarted. Returns `false` for one that
+/// runs in a terminal, which its user restarts.
+fn apply_relay(root: &Path) -> anyhow::Result<bool> {
+    if service_state()? == State::Running {
+        service::HUB.stop()?;
+        start_service()?;
+        return Ok(true);
+    }
+    Ok(!answers(root))
+}
+
+fn relay_logout() -> anyhow::Result<()> {
+    let root = root();
+    let Some(account) = gage_hub::account::log_out(&root).context("forgetting the login")? else {
+        println!("The hub is not logged in for a relay");
+        return Ok(());
+    };
+    println!("Logged out of {}", account.server);
+    if !apply_relay(&root)? {
+        println!("Restart the hub to use the relay no longer.");
+    }
     Ok(())
 }
 
@@ -230,6 +342,14 @@ fn join_command(
         ),
         _ => anyhow::Error::new(e).context("making a ticket"),
     })?;
+    // The relay of a hub that is logged in serves the other computer only
+    // once it showed a pass, which the ticket carries.
+    let mut ticket = ticket;
+    if let Some(relay) = &mut ticket.hub.relay
+        && relay.account.is_some()
+    {
+        relay.pass = gage_hub::account::pass(root).map_err(relay_problem)?;
+    }
     let command = format!("gage join {}", ticket.encode());
     Ok((ticket, command))
 }
@@ -505,7 +625,7 @@ pub fn copies_as_service() -> anyhow::Result<bool> {
 }
 
 /// Start the service that is installed, as after it was stopped.
-fn start_installed(args: &StartArgs) -> anyhow::Result<()> {
+fn start_installed(args: &StartArgs, is_relay_told: bool) -> anyhow::Result<()> {
     if args.connector || args.no_connector || args.from.is_given() {
         return Err(guided(
             "a hub that runs as a service takes these from the config",
@@ -522,6 +642,9 @@ fn start_installed(args: &StartArgs) -> anyhow::Result<()> {
             ));
         }
         println!("Hub is already running");
+        if is_relay_told {
+            println!("Use 'gage hub restart' for the hub to use what you said of the relay.");
+        }
         return Ok(());
     }
     if answers(&root) {
@@ -566,10 +689,62 @@ fn stop() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Keep the relay that `args` tells the hub under `root` to use, or that
+/// it is to use none. Returns whether they said either. A hub that runs
+/// uses what it was told once it is restarted.
+fn keep_relay(root: &Path, args: &StartArgs) -> anyhow::Result<bool> {
+    if let Some(url) = &args.relay {
+        let relay = gage_net::Relay::new(url, args.relay_token.clone()).map_err(|e| {
+            guided(
+                e.to_string(),
+                "Give the URL of a relay, such as https://relay.example.com.",
+            )
+        })?;
+        gage_hub::net::keep_relay(root, Some(&relay)).context("keeping the relay")?;
+    } else if args.no_relay {
+        gage_hub::net::keep_relay(root, None).context("forgetting the relay")?;
+    }
+    Ok(args.relay.is_some() || args.no_relay)
+}
+
+/// How the hub under `root` stands with its relay, as a row and how grave
+/// that is, when it was told to use one. `is_running` is whether the hub
+/// runs. A hub that no other computer uses is connected to no relay.
+fn relay_row(root: &Path, is_running: bool) -> Option<(StatusRow, Level)> {
+    let relay = gage_hub::net::relay(root)?;
+    let relayed = gage_hub::net::relayed(root).filter(|_| is_running);
+    let (stands, level) = match relayed {
+        Some(relayed) if relayed.is_connected => ("connected", Some(Level::Ok)),
+        Some(relayed) => match relayed.problem {
+            Some(problem) => {
+                let value = format!("{} (not connected: {problem})", relay.url);
+                let row = StatusRow {
+                    label: "Relay".to_string(),
+                    value,
+                    tone: Some(tone(Level::Problem)),
+                    fix: None,
+                };
+                return Some((row, Level::Problem));
+            }
+            // A hub that just began to listen has not heard of its relay.
+            None => ("connecting", None),
+        },
+        None => ("not in use", None),
+    };
+    let row = StatusRow {
+        label: "Relay".to_string(),
+        value: format!("{} ({stands})", relay.url),
+        tone: level.map(tone),
+        fix: None,
+    };
+    Some((row, Level::Ok))
+}
+
 fn start(args: &StartArgs, version: &str) -> anyhow::Result<()> {
     check_not_joined()?;
+    let is_relay_told = keep_relay(&root(), args)?;
     if !args.foreground && !args.service {
-        return start_installed(args);
+        return start_installed(args, is_relay_told);
     }
     // The hub copies the sessions of its computer only when it is asked to.
     let config = Config::load(&config::path())?;
@@ -860,15 +1035,21 @@ pub fn report() -> anyhow::Result<Report> {
                 tone: Some(tone(Level::Ok)),
                 ..row("Hub", "Running".to_string())
             };
-            let rows = vec![
-                hub,
-                service,
-                row("Address", format!("http://{address}")),
+            let mut rows = vec![hub, service, row("Address", format!("http://{address}"))];
+            // Other computers do not reach a hub whose relay refuses it.
+            let relay = relay_row(&root, true);
+            let is_unreached = matches!(relay, Some((_, Level::Problem)));
+            rows.extend(relay.map(|(row, _)| row));
+            rows.extend([
                 row("Store", status.root.display().to_string()),
                 row("Sessions", status.sessions.to_string()),
                 row("Version", status.version),
-            ];
-            ("Hub is running without issues", Level::Ok, rows)
+            ]);
+            if is_unreached {
+                ("Hub has a problem", Level::Problem, rows)
+            } else {
+                ("Hub is running without issues", Level::Ok, rows)
+            }
         }
         // A hub runs there, and this computer has no token that it takes.
         Err(Some(ureq::Error::StatusCode(401))) => {

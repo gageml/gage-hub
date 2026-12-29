@@ -3,6 +3,12 @@
 //!
 //! ```text
 //! secrets/key              the key of the hub
+//! config/relay.json        the relay that the hub was told to use, when it
+//!                          was
+//! run/relayed.json         how the hub stands with its relay, as it last
+//!                          said
+//! secrets/account.json     the login of the hub at the server of the
+//!                          relay (see [`crate::account`])
 //! run/listening.json       where the hub listens for the computers that
 //!                          joined, as it said when it last started
 //! run/invites/<digest>     a ticket that was made and not used, with when
@@ -30,7 +36,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use gage_net::{Admission, HubAddr, Key, PairReply, PairRequest, Ticket};
+use gage_net::{Admission, HubAddr, Key, PairReply, PairRequest, Relay, Relayed, Ticket};
 use gage_store::{Origin, Store, USER_NAME, hub_user};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -41,6 +47,14 @@ pub const TICKET_TIME: Duration = Duration::from_secs(10 * 60);
 
 fn listening_file(root: &Path) -> PathBuf {
     root.join("run").join("listening.json")
+}
+
+fn relay_file(root: &Path) -> PathBuf {
+    root.join("config").join("relay.json")
+}
+
+fn relayed_file(root: &Path) -> PathBuf {
+    root.join("run").join("relayed.json")
 }
 
 fn invites(root: &Path) -> PathBuf {
@@ -55,6 +69,71 @@ fn sites(root: &Path) -> PathBuf {
 /// when the hub has none.
 pub fn key(root: &Path) -> io::Result<Key> {
     Key::load_or_create(&root.join("secrets").join("key"))
+}
+
+/// The relay that the hub that keeps its files under `root` was told to
+/// use. `None` is a hub that uses none.
+pub fn relay(root: &Path) -> Option<Relay> {
+    let json = fs::read(relay_file(root)).ok()?;
+    serde_json::from_slice(&json).ok()
+}
+
+/// Keep the relay that the hub is told to use, so that it uses it again
+/// when it next starts, or that it is told to use none. A relay may have a
+/// token, so the file is for this user alone.
+pub fn keep_relay(root: &Path, relay: Option<&Relay>) -> io::Result<()> {
+    let path = relay_file(root);
+    match fs::remove_file(&path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    match relay {
+        Some(relay) => write_private(&path, &serde_json::to_vec(relay)?),
+        None => Ok(()),
+    }
+}
+
+/// Write `content` to `path` so that this user alone reads it.
+pub(crate) fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    // A file that is there keeps who may read it, so it is made anew.
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    io::Write::write_all(&mut options.open(path)?, content)
+}
+
+/// How the hub that keeps its files under `root` stands with its relay,
+/// as it last said. `None` is a hub that does not listen for other
+/// computers, and so is connected to no relay.
+pub fn relayed(root: &Path) -> Option<Relayed> {
+    let json = fs::read(relayed_file(root)).ok()?;
+    serde_json::from_slice(&json).ok()
+}
+
+/// Keep how the hub stands with its relay, for the command that shows it.
+pub fn keep_relayed(root: &Path, relayed: &Relayed) -> io::Result<()> {
+    let file = relayed_file(root);
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(file, serde_json::to_vec(relayed)?)
+}
+
+/// Forget how the hub stood with its relay, when it listens for other
+/// computers no longer.
+pub fn forget_relayed(root: &Path) -> io::Result<()> {
+    match fs::remove_file(relayed_file(root)) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Where the hub that keeps its files under `root` said that it listens
@@ -273,6 +352,9 @@ impl Admission for Admitted {
             warn!("the key of a computer was not kept: {e}");
             return PairReply::Refused("the hub could not admit this computer".to_string());
         }
+        // The relay serves the computer for its pass until the hub next
+        // says which computers it has, so the hub says so now.
+        crate::account::tell_soon(&self.root);
         PairReply::Paired {
             secret,
             login: USER_NAME.to_string(),
@@ -338,6 +420,8 @@ pub async fn leave(State(admitted): State<Arc<Admitted>>, request: Request) -> R
     match forget(&admitted.root, &joined) {
         Ok(()) => {
             info!(name = joined.name, key = joined.key, "a computer left");
+            // The relay no longer serves it either.
+            crate::account::tell_soon(&admitted.root);
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => {
@@ -370,6 +454,26 @@ mod tests {
             name: Some("box".to_string()),
             site_id: Some("site-1".to_string()),
         }
+    }
+
+    #[test]
+    fn the_relay_that_a_hub_is_told_to_use_is_kept_until_it_is_told_to_use_none() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        assert_eq!(relay(root), None);
+        let told = Relay::new("https://relay.example.com", Some("token".to_string())).unwrap();
+        keep_relay(root, Some(&told)).unwrap();
+        assert_eq!(relay(root), Some(told));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let kept = fs::metadata(relay_file(root)).unwrap();
+            assert_eq!(kept.permissions().mode() & 0o777, 0o600);
+        }
+        keep_relay(root, None).unwrap();
+        assert_eq!(relay(root), None);
+        // And again, when there is none to forget.
+        keep_relay(root, None).unwrap();
     }
 
     #[test]
