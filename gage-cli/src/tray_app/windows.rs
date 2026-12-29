@@ -62,7 +62,7 @@ pub fn start() -> anyhow::Result<()> {
         command.args(["--set", &format!("{name}={value}")]);
     }
     command
-        .arg("tray")
+        .args(super::SHOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -110,7 +110,7 @@ fn command() -> anyhow::Result<(String, String)> {
     for (name, value) in service::variables() {
         arguments.extend(["--set".to_string(), format!("{name}={value}")]);
     }
-    arguments.push("tray".to_string());
+    arguments.extend(super::SHOW.map(str::to_string));
     Ok((host.to_string(), service::command_line(&arguments)))
 }
 

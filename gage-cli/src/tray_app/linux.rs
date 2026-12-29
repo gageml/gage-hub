@@ -48,7 +48,7 @@ pub fn start() -> anyhow::Result<()> {
     let program = env::current_exe().context("finding this program")?;
     let mut command = Command::new(program);
     command
-        .arg("tray")
+        .args(super::SHOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -134,7 +134,7 @@ fn write(path: &Path, content: &[u8]) -> anyhow::Result<()> {
 /// starts at login. The desktop may not know the variables that the user's
 /// shell sets, so they are in the command.
 fn entry(program: &str, variables: &[(&str, String)]) -> String {
-    let mut command = format!("{} tray", exec_quote(program));
+    let mut command = format!("{} {}", exec_quote(program), super::SHOW.join(" "));
     if !variables.is_empty() {
         let set: Vec<_> = variables
             .iter()
@@ -185,10 +185,10 @@ mod tests {
             let mut lines = entry.lines();
             lines.find(|l| l.starts_with("Exec=")).unwrap().to_string()
         };
-        assert_eq!(line(&[]), r#"Exec="/bin/gage" tray"#);
+        assert_eq!(line(&[]), r#"Exec="/bin/gage" tray show --foreground"#);
         assert_eq!(
             line(&[("GAGE_HOME", "/a b".to_string())]),
-            r#"Exec=env "GAGE_HOME=/a b" "/bin/gage" tray"#
+            r#"Exec=env "GAGE_HOME=/a b" "/bin/gage" tray show --foreground"#
         );
     }
 

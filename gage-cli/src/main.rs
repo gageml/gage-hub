@@ -23,6 +23,7 @@ mod cmd_query;
 mod cmd_sessions;
 mod cmd_source;
 mod cmd_status;
+mod cmd_tray;
 mod cmd_uninstall;
 mod dialog;
 mod error;
@@ -170,9 +171,14 @@ enum Command {
     #[command(hide = true)]
     Installed,
 
-    /// Show the icon in the system tray, which the desktop runs
-    #[command(hide = true)]
-    Tray,
+    /// Manage the Gage icon in the system tray
+    ///
+    /// The icon says how Gage stands, with a menu to stop and start it.
+    /// Gage runs in the background with or without it.
+    Tray {
+        #[command(subcommand)]
+        command: cmd_tray::TrayCommand,
+    },
 }
 
 fn main() -> ExitCode {
@@ -202,7 +208,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Init(args) => return cmd_init::run(args),
         Command::Installed => return cmd_init::installed(VERSION),
         Command::Uninstall { yes } => return cmd_uninstall::run(*yes),
-        Command::Tray => return Ok(tray::run_tray()?),
+        Command::Tray { command } => return Ok(cmd_tray::run(command)?),
         // What runs a hub does not ask one.
         Command::Hub { command } => return cmd_hub::run(command, VERSION),
         Command::Source { command } => return cmd_source::run(command),
@@ -234,7 +240,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Init(_)
         | Command::Installed
         | Command::Uninstall { .. }
-        | Command::Tray
+        | Command::Tray { .. }
         | Command::Hub { .. }
         | Command::Source { .. }
         | Command::Config(_)
@@ -433,6 +439,18 @@ mod tests {
             "--service",
         ];
         assert!(parses(&args));
+    }
+
+    #[test]
+    fn the_tray_is_installed_shown_and_quit() {
+        let parse = |args: &[&str]| parses(&[&["tray"], args].concat());
+        assert!(!parse(&[]));
+        assert!(parse(&["install"]));
+        assert!(parse(&["uninstall"]));
+        assert!(parse(&["show"]));
+        assert!(parse(&["show", "--foreground"]));
+        assert!(parse(&["quit"]));
+        assert!(!parse(&["start"]));
     }
 
     #[test]

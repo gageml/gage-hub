@@ -42,6 +42,7 @@ export default defineConfig({
             { text: "gage mcp", link: "/commands/mcp" },
             { text: "gage connector", link: "/commands/connector" },
             { text: "gage config", link: "/commands/config" },
+            { text: "gage tray", link: "/commands/tray" },
             { text: "gage uninstall", link: "/commands/uninstall" },
           ],
         },

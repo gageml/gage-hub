@@ -111,21 +111,30 @@ pub fn ask_to_quit() -> Answer {
     Answer::KeepGage
 }
 
-/// zenity ends with success for its main button, and prints the text of an
-/// extra button that was chosen.
+/// zenity puts its own OK button last and Cancel before it, which would
+/// have Cancel in the middle. So its own buttons are left out, and the
+/// three are extra buttons, which it shows in the order given: Cancel is
+/// last, at the far right. It prints the text of the one that was chosen.
+/// A dialog that is closed prints none, and is a Cancel.
 fn with_zenity() -> Answer {
     let asked = Command::new("zenity")
-        .args(["--question", "--title", QUIT_TITLE, "--text", QUIT_TEXT])
-        .args(["--ok-label", QUIT_LABEL, "--cancel-label", CANCEL_LABEL])
+        .args(["--question", "--switch"])
+        .args(["--title", QUIT_TITLE, "--text", QUIT_TEXT])
         .args(["--extra-button", STOP_LABEL])
+        .args(["--extra-button", QUIT_LABEL])
+        .args(["--extra-button", CANCEL_LABEL])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
-    match asked {
-        Ok(asked) if asked.status.success() => Answer::KeepGage,
-        Ok(asked) if String::from_utf8_lossy(&asked.stdout).trim() == STOP_LABEL => {
-            Answer::StopGage
-        }
+    let chosen = asked.map(|asked| String::from_utf8_lossy(&asked.stdout).trim().to_string());
+    answer_of(chosen.as_deref().unwrap_or_default())
+}
+
+/// What the button with the text `chosen` answers.
+fn answer_of(chosen: &str) -> Answer {
+    match chosen {
+        QUIT_LABEL => Answer::KeepGage,
+        STOP_LABEL => Answer::StopGage,
         _ => Answer::Cancel,
     }
 }
@@ -143,5 +152,18 @@ fn with_kdialog() -> Answer {
         Some(0) => Answer::KeepGage,
         Some(1) => Answer::StopGage,
         _ => Answer::Cancel,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dialog_that_is_closed_is_a_cancel() {
+        assert_eq!(answer_of("Quit"), Answer::KeepGage);
+        assert_eq!(answer_of("Stop Gage and Quit"), Answer::StopGage);
+        assert_eq!(answer_of("Cancel"), Answer::Cancel);
+        assert_eq!(answer_of(""), Answer::Cancel);
     }
 }

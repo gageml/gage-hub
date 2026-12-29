@@ -29,6 +29,9 @@ use windows as system;
 
 pub use system::{PLACE, install, is_installed, start, uninstall};
 
+/// What this program is given to show the tray until it is quit.
+const SHOW: [&str; 3] = ["tray", "show", "--foreground"];
+
 fn lock_path() -> PathBuf {
     site::root().join("run").join("tray.lock")
 }

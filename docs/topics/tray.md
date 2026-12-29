@@ -24,6 +24,15 @@ settings**. The Settings block shows the current answer as `Tray  On` or
 The question is left out on a desktop that has no place for the icon, as on a
 server.
 
+You can also turn it on and off without `gage init`:
+
+```shell
+gage tray install
+gage tray uninstall
+```
+
+See [`gage tray`](../commands/tray).
+
 ## The menu
 
 ```text
@@ -66,8 +75,8 @@ question. **Quit** then removes the icon and leaves Gage running.
 
 ## Get it back
 
-The tray is in your applications as **Gage**. Open it to show the icon again. It
-also starts when you log in.
+The tray is in your applications as **Gage**. Open it to show the icon again, or
+run `gage tray show`. It also starts when you log in.
 
 ## What it adds to your computer
 
@@ -77,5 +86,5 @@ also starts when you log in.
 | macOS   | `Gage.app` in `~/Applications`, and a launchd agent                   |
 | Windows | A **Gage** shortcut in the Start menu, and an entry in Startup        |
 
-Turning the tray off in `gage init`, or running
-[`gage uninstall`](../commands/uninstall), removes them.
+`gage tray uninstall`, turning the tray off in `gage init`, and
+[`gage uninstall`](../commands/uninstall) each remove them.

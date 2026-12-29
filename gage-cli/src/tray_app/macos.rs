@@ -49,7 +49,11 @@ pub fn install() -> anyhow::Result<()> {
     make_application(program)?;
     AGENT
         .write(&Spec {
-            command: vec![program.to_string(), "tray".to_string()],
+            command: [program]
+                .into_iter()
+                .chain(super::SHOW)
+                .map(str::to_string)
+                .collect(),
             variables: service::variables(),
             restarts: false,
             is_background: false,
@@ -58,8 +62,14 @@ pub fn install() -> anyhow::Result<()> {
         .context("installing the icon")
 }
 
-/// Show the icon.
+/// Show the icon. launchd starts it, so it has to be installed.
 pub fn start() -> anyhow::Result<()> {
+    if !AGENT.is_installed() {
+        return Err(gage_connector::error::guided(
+            "Gage is not installed in your menu bar",
+            "Use 'gage tray install'.",
+        ));
+    }
     AGENT.start().context("starting the icon")
 }
 
@@ -114,7 +124,7 @@ fn make_application(program: &str) -> anyhow::Result<()> {
 /// The script that the application runs.
 fn launcher_script(program: &str) -> String {
     let quoted = program.replace('\'', r"'\''");
-    format!("#!/bin/sh\nexec '{quoted}' tray\n")
+    format!("#!/bin/sh\nexec '{quoted}' {}\n", super::SHOW.join(" "))
 }
 
 /// Whether `application` is one that this makes.
@@ -181,7 +191,7 @@ mod tests {
     fn the_application_runs_the_tray_of_this_program() {
         assert_eq!(
             launcher_script("/Users/ada/.local/bin/gage"),
-            "#!/bin/sh\nexec '/Users/ada/.local/bin/gage' tray\n"
+            "#!/bin/sh\nexec '/Users/ada/.local/bin/gage' tray show --foreground\n"
         );
         assert!(launcher_script("/a'b/gage").contains(r"'/a'\''b/gage'"));
     }
