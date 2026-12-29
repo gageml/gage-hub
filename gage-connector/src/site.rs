@@ -8,6 +8,7 @@
 //! data/site-id   what this site is known by, whatever it is called
 //! secrets/       the token that the hub issued to this computer
 //! cache/         what is read from the sessions, and can be read again
+//! run/           what is so only while a connector runs
 //! ```
 //!
 //! Only the user of the computer can read what is under `connector`.

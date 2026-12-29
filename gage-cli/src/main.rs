@@ -10,6 +10,7 @@ use crate::error::CliError;
 mod agent;
 mod checks;
 mod cmd_auth;
+mod cmd_connector;
 mod cmd_hub;
 mod cmd_mcp;
 mod cmd_query;
@@ -76,6 +77,15 @@ enum Command {
     /// help.
     Query(cmd_query::QueryArgs),
 
+    /// Manage the Gage connector
+    ///
+    /// The connector copies the sessions of this computer to the hub as
+    /// they are written.
+    Connector {
+        #[command(subcommand)]
+        command: cmd_connector::ConnectorCommand,
+    },
+
     /// Manage Gage MCP
     Mcp {
         #[command(subcommand)]
@@ -125,6 +135,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Session { command } => cmd_sessions::run(command, &client),
         Command::Query(args) => cmd_query::run(&client, args),
         Command::Mcp { command } => cmd_mcp::run(command, &client),
+        Command::Connector { command } => cmd_connector::run(command, &client, VERSION),
         // These were run above, before a hub was asked.
         Command::Init | Command::Installed | Command::Hub { .. } | Command::Source { .. } => Ok(()),
     }
@@ -237,6 +248,16 @@ mod tests {
         let parse = |args: &[&str]| parses(&[&["hub", "start"], args].concat());
         assert!(parse(&[]));
         assert!(parse(&["--foreground", "--listen", "127.0.0.1:8000"]));
+    #[test]
+    fn a_connector_copies_from_now_on_or_from_some_days_back() {
+        let parse = |args: &[&str]| parses(&[&["connector", "start", "-f"], args].concat());
+        assert!(parse(&[]));
+        assert!(parse(&["--new"]));
+        assert!(parse(&["--days", "7"]));
+        assert!(!parse(&["--new", "--days", "7"]));
+        assert!(!parse(&["--days", "soon"]));
+    }
+
         assert!(!parse(&["--listen", "8000"]));
     }
 }

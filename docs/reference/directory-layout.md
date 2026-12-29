@@ -97,8 +97,11 @@ or sends sessions creates it.
 │   └── query-history        what you typed at the `gage query` prompt
 ├── secrets/
 │   └── credential.json      the token that the hub issued to this computer
-└── cache/
-    └── summaries/           the title and the size of each session that was listed
+├── cache/
+│   └── summaries/           the title and the size of each session that was listed
+└── run/
+    ├── lock                 held by the connector while it runs
+    └── activity.json        what the connector is doing, for `gage connector status`
 ```
 
 The hub knows a computer by its `site-id`, which is made once. So you can give

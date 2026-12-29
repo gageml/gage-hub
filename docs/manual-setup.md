@@ -129,3 +129,42 @@ session that you pushed to the hub earlier.
 > Find something in a session I might not know about
 
 > I want to take up the work in the last session, what's next?
+
+## Connector
+
+So far you've copied sessions using `gage push`. When sessions are updated, you
+need to run `gage push` again to copy the updates to the hub.
+
+To automatically copy session changes, use a connector.
+
+To illustrate, start a connector in the foreground:
+
+```shell
+gage connector start --foreground --new
+```
+
+The `--new` option ensures that only new or newly modified sessions are copied.
+If you want to copy all sessions, omit this option. You can alternatively use
+`--days N`, which copies sessions back `N` days.
+
+With the connector running, create a new session or chat in an existing session
+to see the updates as the history changes.
+
+In another terminal, check the connector status:
+
+```shell
+gage connector status
+```
+
+You should see the connector running and up to date.
+
+You can now ask your agents about the new session content without having to run
+`gage push`.
+
+## Hub as collector
+
+The hub can be run as a collector so that you don't need to run two separate
+processes.
+
+To illustrate, stop the connector process by typing Ctrl+C in connector
+terminal.

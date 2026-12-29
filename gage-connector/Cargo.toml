@@ -17,6 +17,7 @@ workspace = true
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 gethostname = "1"
+notify = "9"
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 toml = { workspace = true }
