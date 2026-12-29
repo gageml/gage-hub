@@ -17,6 +17,7 @@ export default defineConfig({
             { text: "Get started", link: "/" },
             { text: "Install", link: "/install" },
             { text: "Manual setup", link: "/manual-setup" },
+            { text: "Add computers", link: "/add-computers" },
           ],
         },
         {
