@@ -1106,9 +1106,6 @@ fn ask_within(
     request.call()?.body_mut().read_json()
 }
 
-/// How long a hub on another computer has to say what it is called.
-const NAME_TIMEOUT: Duration = Duration::from_secs(5);
-
 /// What the computer of the hub that this computer `joined` is called.
 /// `None` is a hub that does not answer, or one of a version that does not
 /// say.
@@ -1119,7 +1116,7 @@ pub fn joined_site(joined: &link::Joined) -> Option<String> {
     let url = joined.url();
     let credential = cmd_auth::load().ok().flatten()?;
     let credential = Some(credential).filter(|credential| credential.server == url)?;
-    let status = ask_within(joined.address(), Some(&credential.token), NAME_TIMEOUT).ok()?;
+    let status = ask_within(joined.address(), Some(&credential.token), JOINED_TIMEOUT).ok()?;
     status.site
 }
 
