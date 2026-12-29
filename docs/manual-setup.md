@@ -168,3 +168,19 @@ processes.
 
 To illustrate, stop the connector process by typing Ctrl+C in connector
 terminal.
+
+Similarly, stop the hub in its terminal by typing Ctrl+C.
+
+Start the hub again with this command:
+
+```shell
+gage hub start --foreground --connector --new
+```
+
+This runs the hub in the foreground and configures it to also watch your session
+sources for changes. Session changes are automatically added to the hub.
+
+Include `--new` as with the connector to copy only new changes. If you want to
+add all sessions to the hub, run without that option.
+
+To verify, use an agent to query recent activity.

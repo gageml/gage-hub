@@ -25,6 +25,16 @@ pub struct Config {
     /// alone.
     pub source: BTreeMap<String, String>,
     pub connect: ConnectConfig,
+    pub hub: HubConfig,
+}
+
+/// What the user chose for the hub of this computer.
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct HubConfig {
+    /// Whether the hub runs a connector, which copies the sessions of its
+    /// own computer. It does not unless this is set.
+    pub connector: bool,
 }
 
 /// What the user chose in setup.
@@ -409,6 +419,9 @@ mod tests {
         assert_eq!(table["site"]["name"].as_str(), Some("work"));
         assert_eq!(table["connect"]["sources"][0].as_str(), Some("pi"));
         assert!(table["connect"].get("since").is_none());
+        assert_eq!(table["hub"]["connector"].as_bool(), Some(false));
+        let config = load("[hub]\nconnector = true\n").unwrap();
+        assert!(config.hub.connector);
     }
 
     #[test]

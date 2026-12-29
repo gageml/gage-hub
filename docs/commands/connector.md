@@ -35,6 +35,9 @@ The hub has to be running. See [`gage hub start`](hub).
 
 Only one connector can run at a time.
 
+You can also run the connector inside the hub. See
+[`gage hub start --connector`](hub).
+
 | Option               | What it does                                                         |
 | -------------------- | -------------------------------------------------------------------- |
 | `-f`, `--foreground` | Run in this terminal. The connector cannot run in the background yet |

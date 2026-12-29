@@ -263,6 +263,11 @@ mod tests {
         let parse = |args: &[&str]| parses(&[&["hub", "start"], args].concat());
         assert!(parse(&[]));
         assert!(parse(&["--foreground", "--listen", "127.0.0.1:8000"]));
+        assert!(parse(&["-f", "--connector", "--new"]));
+        assert!(parse(&["-f", "--connector", "--days", "7"]));
+        assert!(parse(&["-f", "--no-connector"]));
+        assert!(!parse(&["-f", "--connector", "--no-connector"]));
+        assert!(!parse(&["-f", "--connector", "--new", "--days", "7"]));
         assert!(!parse(&["--listen", "8000"]));
     }
 }

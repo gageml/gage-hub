@@ -40,6 +40,13 @@ pub struct StartArgs {
     #[arg(short, long)]
     foreground: bool,
 
+    #[command(flatten)]
+    from: FromArgs,
+}
+
+/// Which sessions a connector copies when it starts.
+#[derive(Args, Default)]
+pub struct FromArgs {
     /// Only copy sessions that change from now on
     ///
     /// A session from before is copied, whole, once it changes.
@@ -51,10 +58,15 @@ pub struct StartArgs {
     days: Option<u32>,
 }
 
-impl StartArgs {
+impl FromArgs {
+    /// Whether the command says which sessions to copy.
+    pub fn is_given(&self) -> bool {
+        self.new || self.days.is_some()
+    }
+
     /// The time that a session has to have changed since to be copied, as
     /// of `now`, or `None` when the command does not say.
-    fn since(&self, now: SystemTime) -> Option<SystemTime> {
+    pub fn since(&self, now: SystemTime) -> Option<SystemTime> {
         const DAY: Duration = Duration::from_secs(24 * 60 * 60);
         match (self.new, self.days) {
             (true, _) => Some(now),
@@ -81,7 +93,7 @@ const FOREGROUND: &str = "gage connector start --foreground";
 
 /// What a connector that runs in a terminal shows: a line for each session
 /// that it sends.
-struct Terminal;
+pub struct Terminal;
 
 impl Shows for Terminal {
     fn copied(&self, line: &str) {
@@ -119,17 +131,12 @@ fn start(client: &Client, args: &StartArgs, version: &str) -> anyhow::Result<()>
     println!("Connector is running. It copies to {}", client.server());
     println!("Press Ctrl+C to stop it");
     // The connector is at work until the process is told to end.
-    let said = Activity::load().ok().flatten();
-    stop::on_signal(move || {
-        if let Some(said) = Activity::load().ok().flatten().or(said) {
-            // It is said to be stopped also when that cannot be saved, since
-            // a status finds that no connector runs.
-            drop(said.save(Phase::Stopped));
-        }
+    stop::on_signal(|| {
+        stopped();
         println!("Connector is stopped");
     })
     .context("listening for the signal to stop")?;
-    let since = args.since(SystemTime::now());
+    let since = args.from.since(SystemTime::now());
     run::run(
         client,
         &credential.token,
@@ -137,6 +144,15 @@ fn start(client: &Client, args: &StartArgs, version: &str) -> anyhow::Result<()>
         since,
         Arc::new(Terminal),
     )
+}
+
+/// Say that the connector of this computer is stopped, when one ran.
+pub fn stopped() {
+    if let Ok(Some(said)) = Activity::load() {
+        // A status finds that no connector runs also when this cannot be
+        // saved.
+        drop(said.save(Phase::Stopped));
+    }
 }
 
 /// What to say of how the copying stands, and whether that is a problem.
@@ -212,14 +228,7 @@ mod tests {
     #[test]
     fn sessions_are_copied_from_now_on_or_from_some_days_back_or_all() {
         let now = UNIX_EPOCH + Duration::from_secs(10 * 24 * 60 * 60);
-        let since = |new, days| {
-            let args = StartArgs {
-                foreground: true,
-                new,
-                days,
-            };
-            args.since(now)
-        };
+        let since = |new, days| FromArgs { new, days }.since(now);
         assert_eq!(since(false, None), None);
         assert_eq!(since(true, None), Some(now));
         let week = Duration::from_secs(7 * 24 * 60 * 60);

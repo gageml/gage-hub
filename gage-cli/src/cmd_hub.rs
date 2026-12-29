@@ -3,10 +3,14 @@
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Context;
 use clap::{Args, Subcommand};
+use gage_connector::client::Client;
+use gage_connector::config::{self, Config};
 use gage_connector::credential::{self, Credential};
 use gage_connector::error::guided;
 use gage_connector::site;
@@ -14,6 +18,8 @@ use gage_hub::{Hub, Status};
 
 use crate::checks::{Level, tone};
 use crate::cmd_auth;
+use crate::cmd_connector::{self, FromArgs, Terminal};
+use crate::error;
 use crate::error::CliError;
 use crate::table::{StatusLine, StatusRow, status_table};
 
@@ -41,6 +47,18 @@ pub struct StartArgs {
     /// Address to listen on [default: as before, or 127.0.0.1:7433]
     #[arg(long, value_name = "ADDR:PORT")]
     listen: Option<SocketAddr>,
+
+    /// Run a connector in the hub, which copies the sessions of this
+    /// computer [default: as hub.connector in the config says, or not]
+    #[arg(long, conflicts_with = "no_connector")]
+    connector: bool,
+
+    /// Run no connector in the hub
+    #[arg(long)]
+    no_connector: bool,
+
+    #[command(flatten)]
+    from: FromArgs,
 }
 
 pub fn run(command: &HubCommand, version: &str) -> Result<(), CliError> {
@@ -71,6 +89,15 @@ fn start(args: &StartArgs, version: &str) -> anyhow::Result<()> {
             format!("Use '{FOREGROUND}' to run it in this terminal."),
         ));
     }
+    // The hub copies the sessions of its computer only when it is asked to.
+    let config = Config::load(&config::path())?;
+    let has_connector = !args.no_connector && (args.connector || config.hub.connector);
+    if args.from.is_given() && !has_connector {
+        return Err(guided(
+            "--new and --days are for a hub that runs a connector",
+            "Use --connector to run one in the hub.",
+        ));
+    }
     let root = root();
     gage_hub::log_to_terminal();
     let hub = Hub::open(&root, version).with_context(|| format!("opening {}", root.display()))?;
@@ -88,12 +115,63 @@ fn start(args: &StartArgs, version: &str) -> anyhow::Result<()> {
     // The port that was asked for can be 0, which is any that is free.
     let address = listener.local_addr()?;
     gage_hub::keep_listen(&root, address).context("keeping where the hub listens")?;
-    connect(&hub, &format!("http://{address}"))?;
-    println!("Hub is running at http://{address}");
+    let url = format!("http://{address}");
+    connect(&hub, &url)?;
+    println!("Hub is running at {url}");
     println!("Press Ctrl+C to stop it");
+    if has_connector {
+        let since = args.from.since(SystemTime::now());
+        let version = version.to_string();
+        thread::Builder::new()
+            .name("connector".to_string())
+            .spawn(move || copy(&url, &version, since))
+            .context("starting the connector")?;
+    }
     hub.serve(listener).context("the hub ended")?;
+    if has_connector {
+        cmd_connector::stopped();
+    }
     println!("Hub is stopped");
     Ok(())
+}
+
+/// How long the hub has to answer after it is started, before its connector
+/// copies.
+const START_TIME: Duration = Duration::from_secs(10);
+
+/// Copy the sessions of this computer to the hub at `url`, which this
+/// process runs, for as long as it does. It returns only when that cannot
+/// be done, as when a connector that the user started in a terminal copies
+/// already. Why is said, and the hub goes on.
+fn copy(url: &str, version: &str, since: Option<SystemTime>) {
+    let copied = || -> anyhow::Result<()> {
+        let client = Client::new(url);
+        let credential = cmd_auth::credential(&client)?;
+        // The hub serves on another thread, which has just started.
+        let started = Instant::now();
+        let token = Some(credential.token.as_str());
+        while client.status(token).is_err() && started.elapsed() < START_TIME {
+            thread::sleep(Duration::from_millis(100));
+        }
+        if gage_connector::run::is_running()? {
+            return Err(guided(
+                "a connector is already running",
+                "Stop it, and start the hub again to run the connector in the hub.",
+            ));
+        }
+        println!("Connector is running in the hub");
+        gage_connector::run::run(
+            &client,
+            &credential.token,
+            version,
+            since,
+            Arc::new(Terminal),
+        )
+    };
+    if let Err(e) = copied() {
+        eprintln!("gage: the hub runs no connector");
+        error::report(&e);
+    }
 }
 
 /// Have this computer hold a token of `hub`, which is at `url`, so that its

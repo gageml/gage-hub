@@ -45,6 +45,10 @@ The first start creates the directory of the hub, `~/.gage/hub`. See
 | ---------------------- | --------------------------------------------------------------- |
 | `-f`, `--foreground`   | Run in this terminal. The hub cannot run in the background yet  |
 | `--listen <ADDR:PORT>` | Listen at this address. Default: as before, or `127.0.0.1:7433` |
+| `--connector`          | Run a connector in the hub                                      |
+| `--no-connector`       | Run no connector, whatever the config says                      |
+| `--new`                | With a connector: only send sessions that change from now on    |
+| `-d`, `--days <N>`     | With a connector: only send the last N days, and what changes   |
 | `-h`, `--help`         | Show help                                                       |
 
 Gage remembers the specified address for subsequent commands.
@@ -57,6 +61,47 @@ Run the hub on a different port:
 ```shell
 gage hub start --foreground --listen 127.0.0.1:8000
 ```
+
+### Run a connector in the hub
+
+A hub only receives. To also copy the sessions of this computer, start it with
+`--connector`:
+
+```shell
+gage hub start --foreground --connector
+```
+
+```text
+Hub is running at http://127.0.0.1:7433
+Press Ctrl+C to stop it
+Connector is running in the hub
+claude  13e88f4f-4334-470c-872e-ccecfbc1de3a  sent 4.9 MB (788.5 kB compressed)
+Up to date: 2542 sessions
+```
+
+This is the same connector that [`gage connector start`](connector) runs. It
+runs inside the hub, so there's one thing to start and stop.
+
+It takes the same options. `--new` sends only what changes from now on. `--days`
+sends the last few days as well.
+
+```shell
+gage hub start --foreground --connector --new
+```
+
+Check it with `gage connector status`.
+
+Only one connector can run at a time. If one is already running in another
+terminal, the hub says so and runs without one.
+
+To run a connector every time the hub starts, set it in `~/.gage/config.toml`:
+
+```toml
+[hub]
+connector = true
+```
+
+Use `--no-connector` to start the hub without one.
 
 ## `gage hub status`
 
