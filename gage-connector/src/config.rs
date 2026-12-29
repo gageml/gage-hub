@@ -159,12 +159,13 @@ impl ConnectConfig {
 }
 
 /// The settings that `set` takes, besides a source under `source`.
-pub const SETTINGS: [&str; 6] = [
+pub const SETTINGS: [&str; 7] = [
     "connect.exclude",
     "connect.include",
     "connect.report_interval",
     "connect.since",
     "connect.sources",
+    "hub.connector",
     "site.name",
 ];
 

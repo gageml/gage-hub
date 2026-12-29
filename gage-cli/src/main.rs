@@ -13,6 +13,7 @@ use crate::link::Joined;
 mod agent;
 mod checks;
 mod cmd_auth;
+mod cmd_config;
 mod cmd_connector;
 mod cmd_hub;
 mod cmd_join;
@@ -93,6 +94,9 @@ enum Command {
     /// help.
     Query(cmd_query::QueryArgs),
 
+    /// Show or edit the Gage config
+    Config(cmd_config::ConfigArgs),
+
     /// Manage the Gage connector
     ///
     /// The connector copies the sessions of this computer to the hub as
@@ -163,6 +167,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         // What runs a hub does not ask one.
         Command::Hub { command } => return cmd_hub::run(command, VERSION),
         Command::Source { command } => return cmd_source::run(command),
+        Command::Config(args) => return cmd_config::run(args),
         Command::Join { ticket } => return cmd_join::run(ticket),
         Command::Leave => return cmd_join::leave(),
         command => command,
@@ -191,6 +196,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         | Command::Installed
         | Command::Hub { .. }
         | Command::Source { .. }
+        | Command::Config(_)
         | Command::Join { .. }
         | Command::Leave => Ok(()),
     };

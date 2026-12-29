@@ -30,6 +30,7 @@ textwrap = "0.16"
 # What the browser brings the answer of a login to.
 tiny_http = "0.12"
 tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
+toml = { workspace = true }
 toml_edit = "0.25"
 ureq = { workspace = true }
 
