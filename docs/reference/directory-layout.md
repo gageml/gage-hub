@@ -113,6 +113,8 @@ or sends sessions creates it.
     ├── lock                 held by the connector while it runs
     ├── connector.log        what a connector that runs as a service logs (macOS, Windows)
     ├── connector.pid        the process id of a connector that runs as a service (Windows)
+    ├── tray.lock            held by the tray while it is shown
+    ├── tray.pid             the process id of the tray
     └── activity.json        what the connector is doing, for `gage connector status`
 ```
 

@@ -16,7 +16,9 @@ gage uninstall [--yes]
    takes it off its list. The sessions it sent stay on the hub.
 3. **Removes Gage from your agents.** Each agent that has the `gage` MCP server
    loses it. The agents and their other servers stay as they are.
-4. **Removes the program.** On Windows it also takes the program's folder off
+4. **Removes the tray.** The icon goes, with its entry in your applications
+   and in what starts at login.
+5. **Removes the program.** On Windows it also takes the program's folder off
    your Path.
 
 It ends with what it did:

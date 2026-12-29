@@ -23,6 +23,8 @@ getrandom = { version = "0.4", features = ["std"] }
 # The settings of an agent, with their keys in the order that the user has them.
 indexmap = { version = "2", features = ["serde"] }
 indicatif = "0.18"
+# The icon of the tray.
+png = "0.18"
 rustyline = "17"
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
@@ -39,13 +41,27 @@ ureq = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# On Linux the icon of the tray goes over D-Bus, so neither the build nor
+# the program needs GTK.
 [target.'cfg(target_os = "linux")'.dependencies]
+pollster = "0.4"
 service-manager = "0.11"
+tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rfd = { version = "0.18", default-features = false }
+tao = { version = "0.38", default-features = false }
+tray-icon = { version = "0.28", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # Removing a program that runs, and taking its directory off the user's Path.
 self-replace = "1.5"
 windows-registry = "0.6"
+# The tray, and its dialog with buttons that have their own text.
+rfd = { version = "0.18", default-features = false, features = ["common-controls-v6"] }
+tao = { version = "0.38", default-features = false }
+tray-icon = { version = "0.28", default-features = false }
 # Task Scheduler, which keeps the hub and the connector running.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
@@ -54,12 +70,19 @@ windows = { version = "0.62", features = [
     "Win32_System_Ole",
     "Win32_System_TaskScheduler",
     "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
 ] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
+
+[build-dependencies]
+winresource = "0.1"
 
 [dev-dependencies]
 tempfile = { workspace = true }

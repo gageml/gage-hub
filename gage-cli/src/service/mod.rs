@@ -53,7 +53,7 @@ pub enum State {
     not(any(target_os = "linux", target_os = "macos", windows)),
     expect(dead_code, reason = "for the systems that have a service")
 )]
-fn variables() -> Vec<(&'static str, String)> {
+pub fn variables() -> Vec<(&'static str, String)> {
     VARIABLES
         .iter()
         .filter_map(|name| Some((*name, env::var(name).ok().filter(|v| !v.is_empty())?)))
@@ -62,7 +62,7 @@ fn variables() -> Vec<(&'static str, String)> {
 
 pub use system::{CONNECTOR, HUB, is_available};
 #[cfg(windows)]
-pub use windows::log_to;
+pub use windows::{command_line, console_host, log_to, quote};
 
 /// The error of a system that cannot keep `what` running in the background,
 /// as `the hub`. `foreground` is the command that runs it in a terminal.

@@ -488,7 +488,7 @@ pub fn stopped() {
 }
 
 /// What to say of how the copying stands, and whether that is a problem.
-fn copying(phase: &Phase) -> (String, Level) {
+pub fn copying(phase: &Phase) -> (String, Level) {
     match phase {
         Phase::Starting => ("Starting".to_string(), Level::Ok),
         Phase::Copying { done, total } => (format!("Copying {done} of {total}"), Level::Ok),

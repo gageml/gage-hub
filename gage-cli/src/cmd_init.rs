@@ -47,6 +47,8 @@ use crate::pick;
 use crate::progress::Indicator;
 use crate::service;
 use crate::table::{StatusLine, Tone};
+use crate::tray;
+use crate::tray_app;
 
 #[derive(Args, Default)]
 pub struct InitArgs {
@@ -136,6 +138,11 @@ fn upgrade(place: Place, version: &str) -> Result<DialogResult, DialogError> {
             Ok(())
         })?;
         outcome.changes.push(format!("Restarted Gage as {version}"));
+        // The tray that is shown is the earlier program too.
+        if tray_app::is_shown() {
+            tray_app::install()?;
+            tray_app::start()?;
+        }
     }
     let (updated, failed) = step("Configuring Gage", || give_hub_to(&outdated));
     if !updated.is_empty() {
@@ -171,7 +178,7 @@ fn is_set_up() -> anyhow::Result<bool> {
 }
 
 /// What this computer is, or `None` when Gage is not set up on it.
-fn role() -> anyhow::Result<Option<Place>> {
+pub fn role() -> anyhow::Result<Option<Place>> {
     let joined = Joined::load().context("reading the hub that was joined")?;
     Ok(match joined {
         Some(_) => Some(Place::Elsewhere),
@@ -303,6 +310,10 @@ fn set_up(args: &InitArgs) -> Result<DialogResult, DialogError> {
     let mut joined_now = None;
     let mut is_moved = false;
 
+    // A new user is offered the tray, and a later run keeps what there is.
+    let has_tray = tray::has_tray();
+    let mut wants_tray = tray_app::is_installed();
+
     let found;
     let place = match current {
         None => {
@@ -319,7 +330,7 @@ fn set_up(args: &InitArgs) -> Result<DialogResult, DialogError> {
             let hub = step("Checking the hub", || hub_name(now));
             let mut place = now;
             if !args.yes {
-                show_state(now, hub.as_ref(), &config, &found)?;
+                show_state(now, hub.as_ref(), &config, &found, has_tray)?;
                 match ask_task(now)? {
                     Task::Exit => return Ok("No changes".into()),
                     Task::Leave => return leave(hub),
@@ -343,6 +354,9 @@ fn set_up(args: &InitArgs) -> Result<DialogResult, DialogError> {
         choose_projects(&mut config, &chosen)?;
     }
     choose_since(args, is_asked, &mut config, &chosen)?;
+    if is_asked && has_tray {
+        wants_tray = ask_tray(current.is_none() || wants_tray)?;
+    }
 
     let has_sources = !chosen.is_empty();
     if place == Place::Here && config.hub.connector != has_sources {
@@ -410,6 +424,12 @@ fn set_up(args: &InitArgs) -> Result<DialogResult, DialogError> {
         outcome.changes.push(format!("Added Gage to {agents}"));
     }
     outcome.problems.extend(failed);
+    if has_tray {
+        match step("Configuring Gage", || apply_tray(wants_tray)) {
+            Ok(change) => outcome.changes.extend(change),
+            Err(e) => outcome.problems.push(format!("The tray: {e:#}")),
+        }
+    }
 
     let mut is_left = false;
     if has_sources && is_started {
@@ -579,14 +599,54 @@ fn show_state(
     hub: Option<&HubName>,
     config: &Config,
     found: &[Candidate],
+    has_tray: bool,
 ) -> io::Result<()> {
     dialog::log::info(role_line(place, hub))?;
-    let rows = [
+    let mut rows = vec![
         setting("Sources", &sources_said(config, found)),
         setting("Projects", &projects_said(config)),
         setting("History", &history_said(config)),
     ];
+    // A desktop with no place for the icon has no such setting.
+    if has_tray {
+        rows.push(setting("Tray", tray_said(tray_app::is_installed())));
+    }
     cli::log::info(block("Settings", &rows))
+}
+
+/// Whether Gage is in the tray, as the user reads it.
+fn tray_said(is_installed: bool) -> &'static str {
+    if is_installed { "On" } else { "Off" }
+}
+
+/// Ask whether Gage is to be in the tray, with `earlier` selected.
+fn ask_tray(earlier: bool) -> io::Result<bool> {
+    cli::confirm(format!("Add Gage to your {}?", tray_app::PLACE))
+        .initial_value(earlier)
+        .interact()
+}
+
+/// Have Gage in the tray, or not, as the user `wants`. Returns what was
+/// changed, when anything was.
+fn apply_tray(wants: bool) -> anyhow::Result<Option<String>> {
+    let place = tray_app::PLACE;
+    match (wants, tray_app::is_installed()) {
+        (true, false) => {
+            tray_app::install()?;
+            tray_app::start()?;
+            Ok(Some(format!("Added Gage to your {place}")))
+        }
+        (false, true) => {
+            tray_app::uninstall()?;
+            Ok(Some(format!("Removed Gage from your {place}")))
+        }
+        // One that the user quit is shown again.
+        (true, true) if !tray_app::is_shown() => {
+            tray_app::start()?;
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// The settings that differ between `earlier` and `now`, each as a line

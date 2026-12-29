@@ -20,6 +20,7 @@ use crate::cmd_source::shown;
 use crate::dialog::{self, DialogError, DialogResult};
 use crate::error::CliError;
 use crate::link::Joined;
+use crate::tray_app;
 
 pub fn run(yes: bool) -> Result<(), CliError> {
     dialog::run("Uninstall Gage", || uninstall(yes))
@@ -88,6 +89,12 @@ fn remove(
         let id = cmd_join::short(&joined.hub.id);
         let hub = hub.map_or_else(|| id.to_string(), |hub| hub.to_string());
         outcome.changes.push(format!("Left hub {hub}"));
+    }
+    if tray_app::uninstall()? {
+        let place = tray_app::PLACE;
+        outcome
+            .changes
+            .push(format!("Removed Gage from your {place}"));
     }
     let mut removed = Vec::new();
     for agent in agent::installed() {

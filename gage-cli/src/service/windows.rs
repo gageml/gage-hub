@@ -301,7 +301,7 @@ impl Unit {
 
 /// The console host of Windows, which runs a program of the console
 /// without a window when it is told to.
-fn console_host() -> anyhow::Result<PathBuf> {
+pub fn console_host() -> anyhow::Result<PathBuf> {
     let root = env::var_os("SystemRoot").context("SystemRoot is not set")?;
     let host = PathBuf::from(root).join("System32").join("conhost.exe");
     if !host.is_file() {
@@ -331,13 +331,13 @@ fn account() -> anyhow::Result<String> {
 
 /// `arguments` as one line, which programs split again by the rules of the
 /// C runtime.
-fn command_line(arguments: &[String]) -> String {
+pub fn command_line(arguments: &[String]) -> String {
     let quoted: Vec<_> = arguments.iter().map(|a| quote(a)).collect();
     quoted.join(" ")
 }
 
 /// A backslash stands for itself unless a quotation mark follows.
-fn quote(argument: &str) -> String {
+pub fn quote(argument: &str) -> String {
     if !argument.is_empty() && !argument.contains([' ', '\t', '\n', '"']) {
         return argument.to_string();
     }

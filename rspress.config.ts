@@ -26,6 +26,7 @@ export default defineConfig({
           items: [
             { text: "Hub", link: "/topics/hub" },
             { text: "Authentication", link: "/topics/authentication" },
+            { text: "Tray", link: "/topics/tray" },
           ],
         },
         {

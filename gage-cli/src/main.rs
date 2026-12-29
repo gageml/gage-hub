@@ -39,6 +39,8 @@ mod stop;
 mod style;
 mod summary;
 mod table;
+mod tray;
+mod tray_app;
 #[cfg(windows)]
 mod windows_program;
 
@@ -167,6 +169,10 @@ enum Command {
     /// What the installer runs
     #[command(hide = true)]
     Installed,
+
+    /// Show the icon in the system tray, which the desktop runs
+    #[command(hide = true)]
+    Tray,
 }
 
 fn main() -> ExitCode {
@@ -196,6 +202,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Init(args) => return cmd_init::run(args),
         Command::Installed => return cmd_init::installed(VERSION),
         Command::Uninstall { yes } => return cmd_uninstall::run(*yes),
+        Command::Tray => return Ok(tray::run_tray()?),
         // What runs a hub does not ask one.
         Command::Hub { command } => return cmd_hub::run(command, VERSION),
         Command::Source { command } => return cmd_source::run(command),
@@ -227,6 +234,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Init(_)
         | Command::Installed
         | Command::Uninstall { .. }
+        | Command::Tray
         | Command::Hub { .. }
         | Command::Source { .. }
         | Command::Config(_)

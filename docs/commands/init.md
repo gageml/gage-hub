@@ -63,6 +63,7 @@ It then asks the three questions under
 │  Sources    Claude Code, Codex
 │  Projects   All
 │  History    Everything
+│  Tray       On
 │
 ◆  What do you want to do?
 │  ● Change settings
@@ -128,6 +129,13 @@ hub already has.
 
 The answer is saved as `connect.since`. `--new` and `--days` answer this
 question on the command line.
+
+### Add Gage to your system tray?
+
+The tray is an icon that shows how Gage stands, with a menu to stop and start
+it. See [Tray](../topics/tray). Gage runs in the background either way.
+
+This question is left out on a desktop that has no place for the icon.
 
 ## What it does
 
