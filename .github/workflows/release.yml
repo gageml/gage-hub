@@ -158,7 +158,12 @@ jobs:
         run: echo "GAGE_DEV_VERSION=$REPORTED" >> "$GITHUB_ENV"
 
       - name: Build
-        run: cargo build --release --locked --target "$TARGET" -p gage-cli
+        run: |
+          # For now: has cargo say why it rebuilds what the cache holds
+          if [ "$RUNNER_OS" = Windows ]; then
+            export CARGO_LOG=cargo::core::compiler::fingerprint=info
+          fi
+          cargo build --release --locked --target "$TARGET" -p gage-cli
 
       - name: Run
         run: |
