@@ -158,11 +158,7 @@ jobs:
         run: echo "GAGE_DEV_VERSION=$REPORTED" >> "$GITHUB_ENV"
 
       - name: Build
-        run: |
-          # For now: has cargo say why it rebuilds what the cache holds
-          verbose=()
-          if [ "$RUNNER_OS" = Windows ]; then verbose=(-v); fi
-          cargo build --release --locked --target "$TARGET" -p gage-cli "${verbose[@]}"
+        run: cargo build --release --locked --target "$TARGET" -p gage-cli
 
       - name: Run
         run: |
