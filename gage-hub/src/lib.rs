@@ -148,6 +148,7 @@ pub struct Hub {
     version: String,
     store: Arc<Store>,
     engine: Arc<Engine>,
+    is_direct: bool,
 }
 
 impl Hub {
@@ -163,7 +164,15 @@ impl Hub {
             version: version.to_string(),
             store,
             engine,
+            is_direct: true,
         })
+    }
+
+    /// Have other computers reach the hub through its relay alone. The hub
+    /// then listens for them at no port of this computer, and has to have
+    /// a relay.
+    pub fn relay_only(&mut self) {
+        self.is_direct = false;
     }
 
     /// Issue a token to a computer of the user, which it sends with each
@@ -216,6 +225,7 @@ impl Hub {
             root: self.root.clone(),
             service: self.router(),
             store: Arc::clone(&self.store),
+            is_direct: self.is_direct,
         };
         // A hub that is logged in at the server of its relay says there
         // which computers it has, now and from time to time.
@@ -254,6 +264,8 @@ struct Others {
     root: PathBuf,
     service: Router,
     store: Arc<Store>,
+    /// Whether the hub listens at a port, and not through its relay alone.
+    is_direct: bool,
 }
 
 impl Others {
@@ -302,7 +314,8 @@ impl Others {
         }
     }
 
-    /// Start to listen for other computers at the UDP `port`.
+    /// Start to listen for other computers at the UDP `port`, or through
+    /// the relay alone when the hub is to listen at none.
     fn open(
         &self,
         port: u16,
@@ -345,7 +358,7 @@ impl Others {
         let (end, ended) = tokio::sync::oneshot::channel::<()>();
         let served = gage_net::serve(
             self.key.clone(),
-            port,
+            self.is_direct.then_some(port),
             relay,
             service,
             admission,

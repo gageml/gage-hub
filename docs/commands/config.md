@@ -21,6 +21,7 @@ gage config list
 ```text
 connect.sources = "all"
 hub.connector = true
+hub.direct = true
 site.name = "ada@box"
 ```
 
@@ -58,6 +59,7 @@ The settings are:
 | ------------------------- | -------------------------------------------------------------- |
 | `site.name`               | What this site is called. Default: your user and computer name |
 | `hub.connector`           | Whether the hub runs a connector: `true` or `false`            |
+| `hub.direct`              | Whether the hub opens a port for other computers. Default: `true` |
 | `connect.sources`         | The sources to copy: `all`, or a list of names                 |
 | `connect.since`           | Only copy sessions that changed since this time                |
 | `connect.include`         | Only copy sessions that ran in these directories               |

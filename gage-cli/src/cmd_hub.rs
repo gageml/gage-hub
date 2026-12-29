@@ -186,6 +186,16 @@ pub struct StartArgs {
     #[arg(long)]
     no_relay: bool,
 
+    /// Listen for other computers at a port of this one, besides the
+    /// relay [default: as hub.direct in the config says, or so]
+    #[arg(long, conflicts_with = "no_direct")]
+    direct: bool,
+
+    /// Listen for other computers at no port, so that they reach the hub
+    /// through the relay alone
+    #[arg(long)]
+    no_direct: bool,
+
     /// What the service itself runs
     #[arg(long, hide = true, conflicts_with = "foreground")]
     service: bool,
@@ -342,6 +352,9 @@ fn apply_relay(root: &Path) -> anyhow::Result<bool> {
 
 fn relay_logout() -> anyhow::Result<()> {
     let root = root();
+    if gage_hub::account::account(&root).is_some() {
+        check_relay_spared()?;
+    }
     let Some(account) = gage_hub::account::log_out(&root).context("forgetting the login")? else {
         println!("The hub is not logged in for a relay");
         return Ok(());
@@ -618,11 +631,38 @@ fn check_installed() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The error of a hub under `root` that other computers could not reach:
+/// one that is to listen at no port, as `is_direct` says, and that has no
+/// relay.
+fn check_reachable(root: &Path, is_direct: bool) -> anyhow::Result<()> {
+    if is_direct || gage_hub::net::relay(root).is_some() {
+        return Ok(());
+    }
+    Err(guided(
+        "the hub is to use the relay alone, and has no relay",
+        "Use 'gage hub relay login' or --relay for a relay, or 'gage config set hub.direct \
+         true' to listen at a port.",
+    ))
+}
+
+/// The error of taking the relay from a hub that uses it alone.
+fn check_relay_spared() -> anyhow::Result<()> {
+    if Config::load(&config::path())?.hub.direct {
+        return Ok(());
+    }
+    Err(guided(
+        "the hub uses the relay alone, as hub.direct says",
+        "Run 'gage config set hub.direct true' first.",
+    ))
+}
+
 /// Start the hub as a service, and return once it answers, so that what
 /// the user runs next finds it.
 fn start_service() -> anyhow::Result<()> {
-    service::HUB.start()?;
     let root = root();
+    // The service would end at once, and say why only in its log.
+    check_reachable(&root, Config::load(&config::path())?.hub.direct)?;
+    service::HUB.start()?;
     let started = Instant::now();
     while !answers(&root) {
         if started.elapsed() > START_TIME {
@@ -658,7 +698,8 @@ pub fn copies_as_service() -> anyhow::Result<bool> {
 
 /// Start the service that is installed, as after it was stopped.
 fn start_installed(args: &StartArgs, is_relay_told: bool) -> anyhow::Result<()> {
-    if args.connector || args.no_connector || args.from.is_given() {
+    let is_direct_told = args.direct || args.no_direct;
+    if args.connector || args.no_connector || args.from.is_given() || is_direct_told {
         return Err(guided(
             "a hub that runs as a service takes these from the config",
             format!("Use 'gage hub install' with them, or '{FOREGROUND}' to run it here."),
@@ -734,6 +775,9 @@ fn keep_relay(root: &Path, args: &StartArgs) -> anyhow::Result<bool> {
         })?;
         gage_hub::net::keep_relay(root, Some(&relay)).context("keeping the relay")?;
     } else if args.no_relay {
+        if !args.direct {
+            check_relay_spared()?;
+        }
         gage_hub::net::keep_relay(root, None).context("forgetting the relay")?;
     }
     Ok(args.relay.is_some() || args.no_relay)
@@ -745,6 +789,14 @@ fn keep_relay(root: &Path, args: &StartArgs) -> anyhow::Result<bool> {
 fn relay_row(root: &Path, is_running: bool) -> Option<(StatusRow, Level)> {
     let relay = gage_hub::net::relay(root)?;
     let relayed = gage_hub::net::relayed(root).filter(|_| is_running);
+    // A hub that listens for other computers says where, and one that
+    // does not is as its config says.
+    let listening = gage_hub::net::listening(root).filter(|_| is_running);
+    let is_relay_only = match listening {
+        Some(hub) => hub.addrs.is_empty(),
+        None => Config::load(&config::path()).is_ok_and(|config| !config.hub.direct),
+    };
+    let only = if is_relay_only { ", relay only" } else { "" };
     let (stands, level) = match relayed {
         Some(relayed) if relayed.is_connected => ("connected", Some(Level::Ok)),
         Some(relayed) => match relayed.problem {
@@ -765,7 +817,7 @@ fn relay_row(root: &Path, is_running: bool) -> Option<(StatusRow, Level)> {
     };
     let row = StatusRow {
         label: "Relay".to_string(),
-        value: format!("{} ({stands})", relay.url),
+        value: format!("{} ({stands}{only})", relay.url),
         tone: level.map(tone),
         fix: None,
     };
@@ -788,12 +840,18 @@ fn start(args: &StartArgs, version: &str) -> anyhow::Result<()> {
         "starting",
     )?;
     let root = root();
+    let is_direct = !args.no_direct && (args.direct || config.hub.direct);
+    check_reachable(&root, is_direct)?;
     if args.service {
         gage_hub::log_as_service();
     } else {
         gage_hub::log_to_terminal();
     }
-    let hub = Hub::open(&root, version).with_context(|| format!("opening {}", root.display()))?;
+    let mut hub =
+        Hub::open(&root, version).with_context(|| format!("opening {}", root.display()))?;
+    if !is_direct {
+        hub.relay_only();
+    }
     keep_own_site(&root, &config, has_connector)?;
     let asked = args.listen.unwrap_or_else(|| listening(&root));
     let listener = TcpListener::bind(asked).map_err(|e| match e.kind() {

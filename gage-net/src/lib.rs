@@ -267,7 +267,8 @@ pub trait Admission: Send + Sync + 'static {
 
 /// Be reachable as the hub with `key` at the UDP `port`, and through
 /// `relay` when there is one, and answer the computers that `admission`
-/// admits with `service`. `listening` is told where the hub is once it is,
+/// admits with `service`. A hub with no `port` listens at none, and is
+/// reached through its relay alone, which it then has to have. `listening` is told where the hub is once it is,
 /// and `relayed` how the hub stands with its relay whenever that changes.
 /// This returns when the hub can no longer be reached, or once `ended` is
 /// done, which is how the hub is told to end.
@@ -277,7 +278,7 @@ pub trait Admission: Send + Sync + 'static {
 )]
 pub async fn serve(
     key: Key,
-    port: u16,
+    port: Option<u16>,
     relay: Option<Relay>,
     service: Router,
     admission: Arc<dyn Admission>,
@@ -285,13 +286,19 @@ pub async fn serve(
     relayed: impl Fn(Relayed) + Send + 'static,
     ended: impl Future<Output = ()>,
 ) -> io::Result<()> {
-    let endpoint = builder(&key, relay.as_ref())?
-        .alpns(vec![ALPN.to_vec(), PAIR_ALPN.to_vec()])
-        .bind_addr(SocketAddr::from(([0, 0, 0, 0], port)))
-        .map_err(io::Error::other)?
-        .bind()
-        .await
-        .map_err(io::Error::other)?;
+    let builder = builder(&key, relay.as_ref())?.alpns(vec![ALPN.to_vec(), PAIR_ALPN.to_vec()]);
+    let builder = match port {
+        Some(port) => builder
+            .bind_addr(SocketAddr::from(([0, 0, 0, 0], port)))
+            .map_err(io::Error::other)?,
+        None if relay.is_none() => {
+            let why = "a hub that listens at no port needs a relay";
+            return Err(io::Error::new(ErrorKind::InvalidInput, why));
+        }
+        // No socket is bound, so nothing is sent but through the relay.
+        None => builder.clear_ip_transports(),
+    };
+    let endpoint = builder.bind().await.map_err(io::Error::other)?;
     listening(HubAddr {
         id: key.id(),
         addrs: reachable_at(&endpoint),
@@ -644,6 +651,15 @@ mod tests {
         dir: &Path,
         relay: Option<Relay>,
     ) -> (HubAddr, tokio::sync::watch::Receiver<Relayed>) {
+        hub_at(dir, Some(0), relay).await
+    }
+
+    /// The same, at the UDP `port`, or at none.
+    async fn hub_at(
+        dir: &Path,
+        port: Option<u16>,
+        relay: Option<Relay>,
+    ) -> (HubAddr, tokio::sync::watch::Receiver<Relayed>) {
         let (told, listening) = tokio::sync::oneshot::channel();
         let (stands, relayed) = tokio::sync::watch::channel(Relayed::default());
         let service = Router::new().route(
@@ -660,7 +676,7 @@ mod tests {
             let relayed = move |now| drop(stands.send(now));
             let never = std::future::pending();
             serve(
-                hub_key, 0, relay, service, admission, listening, relayed, never,
+                hub_key, port, relay, service, admission, listening, relayed, never,
             )
             .await
         });
@@ -736,6 +752,48 @@ mod tests {
             pass: None,
         };
         (relay, server)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hub_that_listens_at_no_port_is_reached_by_its_relay() {
+        let dir = tempfile::tempdir().unwrap();
+        let (relay, _server) = relay().await;
+        let (hub, mut relayed) = hub_at(dir.path(), None, Some(relay)).await;
+        // It says nowhere that it is but the relay.
+        assert!(hub.addrs.is_empty());
+        let connected = relayed.wait_for(|relayed| relayed.is_connected);
+        tokio::time::timeout(Duration::from_secs(10), connected)
+            .await
+            .expect("the hub did not connect to the relay")
+            .unwrap();
+
+        let ticket = Ticket {
+            hub,
+            code: "the-code".to_string(),
+        };
+        let site = key(dir.path(), "site");
+        let paired = join(&site, &ticket, None, None).await.unwrap();
+        assert!(matches!(paired, PairReply::Paired { .. }), "{paired:?}");
+        let hello = format!("hello {}", site.id());
+        assert_eq!(ask(site, ticket.hub).await.unwrap(), hello);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hub_that_listens_at_no_port_needs_a_relay() {
+        let dir = tempfile::tempdir().unwrap();
+        let admission = Arc::new(OneCode::default());
+        let served = serve(
+            key(dir.path(), "hub"),
+            None,
+            None,
+            Router::new(),
+            admission,
+            |_| {},
+            |_| {},
+            std::future::pending(),
+        );
+        let refused = served.await.unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::InvalidInput);
     }
 
     #[tokio::test(flavor = "multi_thread")]

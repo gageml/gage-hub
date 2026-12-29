@@ -196,6 +196,10 @@ last one.
 
 If a firewall runs on the hub's computer, allow UDP on that port.
 
+A hub with a relay can open no port at all. Other computers then reach it
+through the relay alone. See
+[Use the relay alone](commands/hub#use-the-relay-alone).
+
 If the other computer reaches the hub's computer at a different address, as
 through a forwarded port, name it when you invite:
 

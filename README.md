@@ -250,6 +250,14 @@ gage hub start --no-relay
 gage hub restart
 ```
 
+A hub with a relay still opens UDP port 7433, for the sites that can reach it
+there. To open no port and use the relay alone:
+
+```shell
+gage config set hub.direct false
+gage hub restart
+```
+
 ### Using gage.io as a relay
 
 To quickly set up your multi-site environment on a relay, Gage provides a public

@@ -130,10 +130,12 @@ The first start creates the directory of the hub, `~/.gage/hub`. See
 | `--relay <URL>`        | Use this relay for computers that can't reach the hub directly  |
 | `--relay-token <TOKEN>`| The token that the relay asks for                               |
 | `--no-relay`           | Use no relay from now on                                        |
+| `--direct`             | Open a port for other computers, whatever the config says       |
+| `--no-direct`          | Open no port, so other computers use the relay alone            |
 | `-h`, `--help`         | Show help                                                       |
 
-The connector options are for `--foreground`. A hub that runs as a service takes
-them from the config, as `gage hub install` saved them.
+The connector options, `--direct`, and `--no-direct` are for `--foreground`. A
+hub that runs as a service takes them from the config.
 
 Gage remembers the specified address for subsequent commands.
 
@@ -171,6 +173,31 @@ To stop using the relay:
 ```shell
 gage hub start --no-relay
 ```
+
+### Use the relay alone
+
+A hub that other computers use opens a UDP port for them, with or without a
+relay. A computer starts through the relay and moves to that port when it can
+reach it.
+
+To open no port, set `hub.direct` to `false` and restart the hub:
+
+```shell
+gage config set hub.direct false
+gage hub restart
+```
+
+Everything then goes through the relay, which is slower than a direct link. Use
+it on a computer where an open port is not wanted, as on a server that only
+allows the ports it lists.
+
+`--no-direct` does the same for one run of `gage hub start --foreground`.
+
+The hub must have a relay. Without one the hub does not start, and Gage does not
+remove the relay while `hub.direct` is `false`.
+
+A computer that joined without the relay can't reach the hub once the port is
+gone. Invite it again.
 
 ### Run a connector in the hub
 
@@ -418,6 +445,9 @@ When the hub was told to use a relay, a Relay row shows it:
 | `<url>` (connecting)         | The hub just began to listen for other computers        |
 | `<url>` (not connected: …)   | The relay refused the hub or can't be reached. A problem |
 | `<url>` (not in use)         | No computer is invited or joined, so the hub needs none |
+
+A hub that opens no port for other computers adds "relay only", as in
+`<url>` (connected, relay only). See [Use the relay alone](#use-the-relay-alone).
 
 The Service row is one of:
 

@@ -30,12 +30,25 @@ pub struct Config {
 }
 
 /// What the user chose for the hub of this computer.
-#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct HubConfig {
     /// Whether the hub runs a connector, which copies the sessions of its
     /// own computer. It does not unless this is set.
     pub connector: bool,
+    /// Whether other computers reach the hub at a port of its computer
+    /// where they can. They do unless this is set to `false`, and then
+    /// they reach it through its relay alone.
+    pub direct: bool,
+}
+
+impl Default for HubConfig {
+    fn default() -> Self {
+        Self {
+            connector: false,
+            direct: true,
+        }
+    }
 }
 
 impl HubConfig {
@@ -159,13 +172,14 @@ impl ConnectConfig {
 }
 
 /// The settings that `set` takes, besides a source under `source`.
-pub const SETTINGS: [&str; 7] = [
+pub const SETTINGS: [&str; 8] = [
     "connect.exclude",
     "connect.include",
     "connect.report_interval",
     "connect.since",
     "connect.sources",
     "hub.connector",
+    "hub.direct",
     "site.name",
 ];
 
@@ -340,12 +354,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         fs::write(&path, "# mine\n[site]\nname = \"me@work\"\n").unwrap();
-        HubConfig { connector: true }.save(&path).unwrap();
+        let mut hub = HubConfig {
+            connector: true,
+            ..HubConfig::default()
+        };
+        hub.save(&path).unwrap();
         let config = Config::load(&path).unwrap();
         assert!(config.hub.connector);
         assert_eq!(config.site().unwrap(), "me@work");
         assert!(fs::read_to_string(&path).unwrap().starts_with("# mine\n"));
-        HubConfig { connector: false }.save(&path).unwrap();
+        hub.connector = false;
+        hub.save(&path).unwrap();
         assert!(!Config::load(&path).unwrap().hub.connector);
     }
 
@@ -469,8 +488,12 @@ mod tests {
         assert_eq!(table["connect"]["sources"][0].as_str(), Some("pi"));
         assert!(table["connect"].get("since").is_none());
         assert_eq!(table["hub"]["connector"].as_bool(), Some(false));
+        assert_eq!(table["hub"]["direct"].as_bool(), Some(true));
         let config = load("[hub]\nconnector = true\n").unwrap();
         assert!(config.hub.connector);
+        // A hub listens at a port unless it is told not to.
+        assert!(config.hub.direct);
+        assert!(!load("[hub]\ndirect = false\n").unwrap().hub.direct);
     }
 
     #[test]
