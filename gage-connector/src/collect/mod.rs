@@ -348,7 +348,7 @@ impl Source {
     /// The directory that the agent ran `session` in. It is read again
     /// only when the session has changed, since the sources are looked
     /// through every few seconds.
-    fn directory(&self, session: &Session) -> anyhow::Result<Option<PathBuf>> {
+    pub fn directory(&self, session: &Session) -> anyhow::Result<Option<PathBuf>> {
         let key = (session.path.clone(), session.native_id.clone());
         let known = DIRECTORIES
             .lock()
@@ -406,7 +406,8 @@ impl Places {
         matches!(source.directory(session), Ok(Some(directory)) if self.has_directory(&directory))
     }
 
-    fn has_directory(&self, directory: &Path) -> bool {
+    /// Whether the sessions that ran in `directory` are copied.
+    pub fn has_directory(&self, directory: &Path) -> bool {
         let is_in = |places: &[PathBuf]| places.iter().any(|place| directory.starts_with(place));
         !is_in(&self.exclude) && (self.include.is_empty() || is_in(&self.include))
     }
@@ -665,7 +666,8 @@ fn set(var: &str) -> Option<OsString> {
     env::var_os(var).filter(|v| !v.is_empty())
 }
 
-fn expand_home(path: &str) -> PathBuf {
+/// `path` with the home directory for a leading `~/`.
+pub fn expand_home(path: &str) -> PathBuf {
     match (path.strip_prefix("~/"), env::home_dir()) {
         (Some(rest), Some(home)) => home.join(rest),
         _ => PathBuf::from(path),

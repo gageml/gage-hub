@@ -20,6 +20,11 @@ const SAID_OF_CONNECTOR: [&str; 4] = ["Hub", "Site", "Updated", "Version"];
 const SAID_OF_HUB: [&str; 1] = ["Version"];
 
 pub fn run(client: &Client, version: &str) -> Result<(), CliError> {
+    report(client, version)?.print()
+}
+
+/// How Gage stands on this computer as a whole.
+pub fn report(client: &Client, version: &str) -> anyhow::Result<Report> {
     let hub = cmd_hub::report()?;
     let connector = cmd_connector::report()?;
     let mcp = cmd_mcp::report(client);
@@ -58,12 +63,11 @@ pub fn run(client: &Client, version: &str) -> Result<(), CliError> {
         Level::Ok => "Gage is running without issues",
         Level::Problem => "Gage has a problem",
     };
-    Report {
+    Ok(Report {
         title: title.to_string(),
         level,
         lines,
-    }
-    .print()
+    })
 }
 
 /// `lines` without the rows that are labeled as one of `labels`.

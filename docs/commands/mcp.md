@@ -91,5 +91,8 @@ gage mcp status
 When something is wrong, the command shows what to run to fix it and ends with
 1.
 
+An agent that you left out in [`gage init`](init) is listed as not installed,
+and is not counted as a problem.
+
 If you start the hub at another address, run `gage mcp install` again. An agent
 keeps the address it was given.

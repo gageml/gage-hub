@@ -10,14 +10,25 @@ hub. So an agent on your laptop can read what an agent did on your desktop.
 
 ## What you need
 
-- A hub that is running. See [Manual setup](manual-setup).
-- Gage [installed](install) on the other computer.
+- A hub that is running. [`gage init`](commands/init) on your first computer
+  starts one.
 - A way for the other computer to reach the hub's computer. Two computers on the
-  same network can. So can two user accounts on one computer. For computers on
-  different networks, set up a relay first. See
-  [Computers on different networks](#computers-on-different-networks).
+  same network can. For computers on different networks, the hub uses a relay.
+  `gage hub invite` asks, and sets it up. See [Topologies](topologies) for each
+  layout.
 
-## Invite the other computer
+## Start on the other computer
+
+On the computer you want to add, [install](install) Gage with the init command.
+It ends in `gage init`. If Gage is installed already, run:
+
+```shell
+gage init
+```
+
+Choose **Join a hub on another computer**. Gage asks for a ticket and waits.
+
+## Invite it from the hub
 
 On the computer with the hub, run:
 
@@ -28,51 +39,60 @@ gage hub invite
 ```text
 ┌  Invite a computer
 │
-●  Run this command on the other computer within 10 minutes:
+◇  Will the other computer always be on the same network as this one?
+│  Yes
+│
+●  On the other computer, paste this line into 'gage init' when it asks for a
+│  ticket, or run it there. It is good for 10 minutes.
 │
 │  gage join gage-eyJodWIiOnsiaWQiOiJjOTUyYTAxNDRiNTNjYzc2…
 │
 ◒  Waiting for the computer to join
 ```
 
+Answer **No, or not sure** when the other computer is on another network, or
+moves between networks. Gage then logs the hub in to the gage.io relay first.
+See [Computers on different networks](#computers-on-different-networks).
+
 Copy the whole `gage join` line. The command waits until the other computer
 joins.
 
-The join command works once, and for ten minutes. If it expires, run
-`gage hub invite` again.
+The line works once, and for ten minutes. If it expires, run `gage hub invite`
+again.
 
-## Join
+## Paste the ticket
 
-On the other computer, paste the line:
+Back on the other computer, paste the line at the ticket prompt. `gage init`
+joins the hub and goes on to ask which agents and projects to copy, and how far
+back. It then starts the connector, gives the hub to your agents, and copies
+your sessions.
 
-```shell
-gage join gage-eyJodWIiOnsiaWQiOiJjOTUyYTAxNDRiNTNjYzc2…
-```
+On the hub's computer, `gage hub invite` says that the other one joined, and
+ends.
 
-```text
-Joined hub 95955962bb
-```
-
-The first computer says that the other one joined, and `gage hub invite` ends.
-
-## Copy sessions
-
-Still on the other computer, install the connector as a service and start it:
-
-```shell
-gage connector install --new
-gage connector start
-```
-
-`--new` copies only what changes from now on. Use `--days N` to also copy the
-last few days, or neither to copy everything.
-
-The connector then starts each time you log in. See
-[`gage connector`](commands/connector).
+If the hub does not answer, `gage init` says what to do on the hub's computer
+and asks for a new ticket.
 
 On a computer that joined, the connector does two jobs. It copies sessions, and
 it carries every request from that computer to the hub. Agents there reach the
 hub only while the connector runs.
+
+## Step by step
+
+You can also do each step yourself. On the other computer, run the line that
+`gage hub invite` shows, then install and start the connector, and give the hub
+to your agents:
+
+```shell
+gage join gage-eyJodWIiOnsiaWQiOiJjOTUyYTAxNDRiNTNjYzc2…
+gage connector install --new
+gage connector start
+gage mcp install
+```
+
+`--new` copies only what changes from now on. Use `--days N` to also copy the
+last few days, or neither to copy everything. See
+[`gage connector`](commands/connector).
 
 ## Check
 
@@ -97,14 +117,6 @@ gage status
 ```
 
 The Hub row says "Running on another computer".
-
-## Give the hub to your agents
-
-On the other computer:
-
-```shell
-gage mcp install
-```
 
 Start a new session there and ask about work you did on the first computer.
 
@@ -138,20 +150,23 @@ of the two computers before it's sent.
 
 ### Use the gage.io relay
 
-On the hub's computer, run:
+`gage hub invite` sets this up when you answer **No, or not sure**. It asks
+only while the hub has no relay.
+
+To set it up yourself, run this on the hub's computer:
 
 ```shell
 gage hub relay login
 ```
 
-This opens a browser. Log in and approve the hub. The hub then uses the gage.io
-relay, and so does each computer you invite from then on.
+Either way, this opens a browser. Log in and approve the hub. The hub then uses
+the gage.io relay, and so does each computer you invite from then on.
 
-If the hub runs in a terminal, restart it. A hub that runs as a service is
-restarted for you.
+A hub that runs as a service is restarted for you. If the hub runs in a
+terminal, restart it, and run `gage hub invite` again.
 
-Then invite and join as above. A computer that joined before you logged in keeps
-reaching the hub directly. To have it use the relay, invite it again.
+A computer that joined before you logged in keeps reaching the hub directly. To
+have it use the relay, invite it again.
 
 To stop using the relay:
 
@@ -213,8 +228,9 @@ See [Authentication](topics/authentication) for more on keys and tokens.
 
 A computer uses one hub. It either runs its own or joins another.
 
-- To join a hub from a computer that runs one, stop and uninstall that hub
-  first.
+- To join a hub from a computer that runs one, run `gage init` and choose to
+  join. It stops the hub for you. Before `gage join`, stop and uninstall that
+  hub yourself.
 - To run a hub on a computer that joined one, run `gage leave` first.
 
 Gage tells you when either applies.

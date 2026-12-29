@@ -278,20 +278,37 @@ Invite another computer to use this hub.
 gage hub invite [--address <ADDR:PORT>]
 ```
 
-The hub has to be running. The command shows a `gage join` command with a ticket
-in it, and waits:
+The hub has to be running. While the hub has no relay, the command first asks
+where the other computer is:
+
+```text
+◆  Will the other computer always be on the same network as this one?
+│  ● Yes (It reaches the hub directly)
+│  ○ No, or not sure
+```
+
+- **Yes** makes a ticket for a direct link.
+- **No, or not sure** logs the hub in to the gage.io relay first, as
+  [`gage hub relay login`](#gage-hub-relay) does, so that the other computer
+  reaches the hub from anywhere. It still uses the direct link when it can.
+
+See [Topologies](../topologies) for which answer fits your computers.
+
+The command then shows a `gage join` line with a ticket in it, and waits:
 
 ```text
 ┌  Invite a computer
 │
-●  Run this command on the other computer within 10 minutes:
+●  On the other computer, paste this line into 'gage init' when it asks for a
+│  ticket, or run it there. It is good for 10 minutes.
 │
 │  gage join gage-eyJodWIiOnsiaWQiOiJjOTUyYTAxNDRiNTNjYzc2…
 │
 ◒  Waiting for the computer to join
 ```
 
-Copy the whole `gage join` line and run it on the other computer. See
+Copy the whole `gage join` line. On the other computer, paste it into
+[`gage init`](init) when it asks for a ticket, or run it as a command. See
 [`gage join`](join). When that computer joins, the command says so and ends:
 
 ```text
@@ -302,7 +319,7 @@ The command is good once, and for ten minutes. Press Ctrl+C to stop waiting. The
 command you copied is valid until it is used or expires.
 
 When the output is not a terminal, `gage hub invite` prints the `gage join`
-command alone and does not wait.
+command alone. It asks nothing and does not wait.
 
 The other computer reaches the hub at the addresses of this computer, on the UDP
 port with the same number as the hub's address. That is 7433 unless you changed

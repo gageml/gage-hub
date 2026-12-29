@@ -137,9 +137,22 @@ pub fn report(client: &Client) -> Report {
             fix: None,
         }));
     }
+    // An agent that the user left out in setup needs no MCP.
+    let chosen = Config::load(&config::path()).map(|config| config.connect.sources);
+    let is_chosen = |agent: Agent| {
+        chosen
+            .as_ref()
+            .map_or(true, |chosen| chosen.has(agent.name()))
+    };
     for agent in installed {
         let fix = || Some(format!("gage mcp install {}", agent.name()));
         lines.push(match agent.server_url() {
+            None if !is_chosen(agent) => StatusLine::Row(StatusRow {
+                label: agent.label().to_string(),
+                value: "Not installed (not in connect.sources)".to_string(),
+                tone: None,
+                fix: None,
+            }),
             Some(url) if url == wanted => {
                 row(agent.label(), "Installed".to_string(), Level::Ok, None)
             }

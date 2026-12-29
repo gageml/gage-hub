@@ -166,6 +166,13 @@ impl ConnectConfig {
                 ),
                 None => section.remove("since"),
             };
+            for (name, directories) in [("include", &self.include), ("exclude", &self.exclude)] {
+                if directories.is_empty() {
+                    section.remove(name);
+                } else {
+                    section.insert(name, value(directories.iter().collect::<Array>()));
+                }
+            }
             Ok(())
         })
     }
@@ -397,6 +404,8 @@ mod tests {
         choices.save(&path).unwrap();
         choices.sources = Sources::Named(vec!["pi".to_string()]);
         choices.since = None;
+        choices.include = vec!["~/oss".to_string()];
+        choices.exclude = vec!["~/oss/x".to_string()];
         choices.save(&path).unwrap();
         assert!(fs::read_to_string(&path).unwrap().starts_with(rest));
         let config = Config::load(&path).unwrap();

@@ -112,7 +112,7 @@ where
 /// the name of its command on one line, so it starts small and has no
 /// period, which is not how a dialog reads. What starts with other than a
 /// letter, as an option does, starts as it is.
-fn sentence(text: &str) -> String {
+pub fn sentence(text: &str) -> String {
     let mut chars = text.chars();
     let mut said: String = match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),

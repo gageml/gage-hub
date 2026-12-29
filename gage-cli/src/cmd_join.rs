@@ -20,8 +20,15 @@ use crate::link::{self, Joined};
 /// What to do when a ticket was not taken.
 const NEW_TICKET: &str = "Run 'gage hub invite' on the hub computer for a new one.";
 
+/// The ticket in `text`: a ticket alone, or the whole `gage join` line
+/// that `gage hub invite` shows, so that whatever the user copied works.
+pub fn ticket_in(text: &str) -> Result<Ticket, String> {
+    let word = text.split_whitespace().last().unwrap_or_default();
+    Ticket::decode(word.trim_matches(['\'', '"']))
+}
+
 pub fn run(ticket: &str) -> Result<(), CliError> {
-    let ticket = Ticket::decode(ticket).map_err(|e| {
+    let ticket = ticket_in(ticket).map_err(|e| {
         guided(
             e,
             "Run 'gage hub invite' on the hub computer and copy the whole command.",
@@ -100,9 +107,25 @@ fn tell(joined: &Joined) -> anyhow::Result<()> {
     }
 }
 
+/// How long the hub has to answer a computer that joins.
+const JOIN_TIME: Duration = Duration::from_secs(30);
+
+/// What to do when the hub did not answer. A ticket with a relay reaches
+/// the hub from any network, so then the hub or the relay is at fault.
+fn no_answer_fix(has_relay: bool) -> &'static str {
+    if has_relay {
+        "Check that the hub is running: run 'gage hub status' on the hub computer. Then run \
+         'gage hub invite' there for a new ticket."
+    } else {
+        "The two computers may be on different networks, or a firewall is in the way. On the hub \
+         computer, run 'gage hub invite' again and answer that the other computer is not always \
+         on the same network. Then use the new ticket here."
+    }
+}
+
 /// Have this computer use the hub that made `ticket`, in place of a hub
 /// that it joined before. Returns the start of the id of the hub.
-fn join(ticket: Ticket) -> anyhow::Result<String> {
+pub fn join(ticket: Ticket) -> anyhow::Result<String> {
     let key = link::key().context("making the key of this computer")?;
     // The hub lists this computer by the name that its sessions carry.
     let name = Config::load(&config::path())
@@ -123,14 +146,14 @@ fn join(ticket: Ticket) -> anyhow::Result<String> {
         relay.pass = None;
     }
     let runtime = Runtime::new().context("starting to join")?;
+    let fix = no_answer_fix(ticket.hub.relay.is_some());
     let reply = runtime
-        .block_on(gage_net::join(&key, &ticket, Some(name), Some(site_id)))
-        .map_err(|e| {
-            guided(
-                format!("the hub did not answer: {e}"),
-                "Check that the hub is running and that this computer can reach it.",
-            )
-        })?;
+        .block_on(async {
+            let joining = gage_net::join(&key, &ticket, Some(name), Some(site_id));
+            tokio::time::timeout(JOIN_TIME, joining).await
+        })
+        .map_err(|_timed_out| guided("the hub did not answer", fix))?
+        .map_err(|e| guided(format!("the hub did not answer: {e}"), fix))?;
     let token = match reply {
         PairReply::Paired { secret, .. } => secret,
         PairReply::Refused(why) => return Err(guided(why, NEW_TICKET)),
@@ -159,4 +182,24 @@ fn join(ticket: Ticket) -> anyhow::Result<String> {
 /// The start of an id, which is enough to tell one hub from another.
 pub fn short(id: &str) -> &str {
     id.get(..10).unwrap_or(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ticket_is_read_alone_or_from_the_join_command() {
+        assert!(ticket_in("").is_err());
+        assert!(ticket_in("gage join").is_err());
+        // Only the last word is read, so the command is as good as the ticket.
+        let alone = ticket_in("nonsense").unwrap_err();
+        assert_eq!(ticket_in("  gage join 'nonsense'\n").unwrap_err(), alone);
+    }
+
+    #[test]
+    fn the_fix_for_no_answer_names_the_relay_only_when_the_ticket_has_none() {
+        assert!(no_answer_fix(false).contains("not always"));
+        assert!(no_answer_fix(true).contains("gage hub status"));
+    }
 }

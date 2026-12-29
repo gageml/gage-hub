@@ -327,6 +327,40 @@ fn start_service() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Install the connector as a service of this program and start it, in
+/// place of one that runs.
+pub fn start_as_service() -> anyhow::Result<()> {
+    if service::CONNECTOR.state()? != State::Running && run::is_running()? {
+        return Err(in_terminal());
+    }
+    let program = env::current_exe().context("finding this program")?;
+    service::CONNECTOR.install(&program)?;
+    start_service()
+}
+
+/// Stop the connector service and remove it, when there is one.
+pub fn remove_service() -> anyhow::Result<()> {
+    if service_state()? != State::NotInstalled {
+        service::CONNECTOR.uninstall()?;
+    }
+    Ok(())
+}
+
+/// Whether the connector is installed as a service of its own.
+pub fn is_installed() -> bool {
+    !matches!(service_state(), Ok(State::NotInstalled))
+}
+
+/// Start the connector service again as this program, when it runs.
+/// Returns whether it ran.
+pub fn restart_if_running() -> anyhow::Result<bool> {
+    if service_state()? != State::Running {
+        return Ok(false);
+    }
+    start_as_service()?;
+    Ok(true)
+}
+
 /// Start the service that is installed, as after it was stopped.
 fn start_installed(args: &StartArgs) -> anyhow::Result<()> {
     if args.from.is_given() {

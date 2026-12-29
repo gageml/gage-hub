@@ -319,23 +319,35 @@ fn relay_problem(problem: gage_hub::account::Problem) -> anyhow::Error {
 
 fn relay_login(server: &str) -> Result<(), CliError> {
     dialog::run("Use the relay", || {
-        check_not_joined()?;
-        let root = root();
-        // The key of a hub that never ran is made now, to be told.
-        gage_hub::net::key(&root).context("making the key of the hub")?;
-        let account = relay_login::log_in(server)?;
-        gage_hub::account::keep(&root, &account).context("keeping the login")?;
-        let told = gage_hub::account::tell(&root).map_err(relay_problem)?;
-        let Some((relay, _)) = told else {
-            return Err(anyhow::anyhow!("the login was not kept").into());
-        };
-        let text = format!("Logged in as {}. Relay: {}", account.login, relay.url);
-        if apply_relay(&root)? {
+        let (text, is_applied) = use_relay(server)?;
+        if is_applied {
             Ok(text.into())
         } else {
             Ok(format!("{text}\nRestart the hub to use the relay.").into())
         }
     })
+}
+
+/// Log the hub in at `server` and have it use the relay from then on.
+/// Returns what to say of the login, and whether the hub uses the relay
+/// already. A hub that runs in a terminal does not until it is restarted.
+fn use_relay(server: &str) -> Result<(String, bool), DialogError> {
+    check_not_joined()?;
+    let root = root();
+    // The key of a hub that never ran is made now, to be told.
+    gage_hub::net::key(&root).context("making the key of the hub")?;
+    let account = relay_login::log_in(server)?;
+    gage_hub::account::keep(&root, &account).context("keeping the login")?;
+    let told = gage_hub::account::tell(&root).map_err(relay_problem)?;
+    let Some((relay, _)) = told else {
+        return Err(anyhow::anyhow!("the login was not kept").into());
+    };
+    let text = format!("Logged in as {}. Relay: {}", account.login, relay.url);
+    let spinner = cli::spinner();
+    spinner.start("Restarting the hub");
+    let applied = apply_relay(&root);
+    spinner.clear();
+    Ok((text, applied?))
 }
 
 /// Have the hub under `root` use the relay that it was just told, or none.
@@ -410,14 +422,53 @@ fn invite(addresses: &[SocketAddr]) -> Result<(), CliError> {
     }
     dialog::run("Invite a computer", || {
         let root = root();
-        let (ticket, command) = join_command(&root, addresses)?;
+        if !answers(&root) {
+            return Err(guided("the hub is not running", "Use 'gage hub start'.").into());
+        }
+        // A ticket carries the relay, so the relay is set up first.
+        if gage_hub::net::relay(&root).is_none() {
+            ask_network()?;
+        }
+        let spinner = cli::spinner();
+        spinner.start("Making a ticket");
+        let made = join_command(&root, addresses);
+        spinner.clear();
+        let (ticket, command) = made?;
         // The command is on a line of its own, so that it can be copied.
         cli::log::info(format!(
-            "Run this command on the other computer within {minutes} minutes:\n\n{command}"
+            "On the other computer, paste this line into 'gage init' when it asks for a \
+             ticket, or run it there. It is good for {minutes} minutes.\n\n{command}"
         ))?;
         wait_for_join(&root, &ticket)
     })
 }
+
+/// Ask whether the computer to invite reaches this one directly, and set
+/// up the relay of gage.io when it may not.
+fn ask_network() -> Result<(), DialogError> {
+    let is_always_near = cli::select(NETWORK_QUESTION)
+        .item(true, "Yes", "It reaches the hub directly")
+        .item(
+            false,
+            "No, or not sure",
+            "It reaches the hub through the gage.io relay, from anywhere",
+        )
+        .interact()?;
+    if is_always_near {
+        return Ok(());
+    }
+    let (text, is_applied) = use_relay(gage_hub::account::SERVER)?;
+    cli::log::success(text)?;
+    if !is_applied {
+        return Err(DialogError::Failed(
+            "Restart the hub where it runs, and run 'gage hub invite' again.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// What `gage hub invite` asks of a hub that has no relay.
+const NETWORK_QUESTION: &str = "Will the other computer always be on the same network as this one?";
 
 /// How often the hub is looked at for the computer that joins.
 const JOIN_LOOK: Duration = Duration::from_millis(500);
@@ -674,6 +725,48 @@ fn start_service() -> anyhow::Result<()> {
         thread::sleep(Duration::from_millis(100));
     }
     Ok(())
+}
+
+/// Install the hub as a service of this program and start it, in place of
+/// one that runs.
+pub fn start_as_service() -> anyhow::Result<()> {
+    check_not_joined()?;
+    if service::HUB.state()? != State::Running && answers(&root()) {
+        return Err(in_terminal());
+    }
+    let program = env::current_exe().context("finding this program")?;
+    service::HUB.install(&program)?;
+    start_service()
+}
+
+/// Whether a hub of this Gage home runs in a terminal, which only its user
+/// can stop.
+pub fn runs_in_terminal() -> anyhow::Result<bool> {
+    Ok(service_state()? != State::Running && answers(&root()))
+}
+
+/// Stop the hub service and remove it, when there is one. What the hub
+/// keeps stays.
+pub fn remove_service() -> anyhow::Result<()> {
+    if service_state()? != State::NotInstalled {
+        service::HUB.uninstall()?;
+    }
+    Ok(())
+}
+
+/// Start the hub service again as this program, when it runs. Returns
+/// whether it ran.
+pub fn restart_if_running() -> anyhow::Result<bool> {
+    if service_state()? != State::Running {
+        return Ok(false);
+    }
+    start_as_service()?;
+    Ok(true)
+}
+
+/// Where the hub of this computer is for what runs here.
+pub fn url() -> String {
+    format!("http://{}", listening(&root()))
 }
 
 /// Where to look for what a hub that runs as a service logged, as what

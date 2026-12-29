@@ -16,6 +16,7 @@ mod cmd_auth;
 mod cmd_config;
 mod cmd_connector;
 mod cmd_hub;
+mod cmd_init;
 mod cmd_join;
 mod cmd_mcp;
 mod cmd_query;
@@ -66,7 +67,12 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Set up Gage
-    Init,
+    ///
+    /// Asks where your hub is, which coding agents and projects to copy,
+    /// and how far back. It then starts Gage in the background, gives the
+    /// hub to your agents, and copies your sessions. Run it again to
+    /// change an answer.
+    Init(cmd_init::InitArgs),
 
     /// Show how Gage stands on this computer
     ///
@@ -160,10 +166,8 @@ fn main() -> ExitCode {
 
 fn run(cli: &Cli) -> Result<(), CliError> {
     let command = match &cli.command {
-        Command::Init | Command::Installed => {
-            println!("Hello, world!");
-            return Ok(());
-        }
+        Command::Init(args) => return cmd_init::run(args, VERSION),
+        Command::Installed => return cmd_init::installed(VERSION),
         // What runs a hub does not ask one.
         Command::Hub { command } => return cmd_hub::run(command, VERSION),
         Command::Source { command } => return cmd_source::run(command),
@@ -192,7 +196,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Mcp { command } => cmd_mcp::run(command, &client),
         Command::Connector { command } => cmd_connector::run(command, &client, VERSION),
         // These were run above, before a hub was asked.
-        Command::Init
+        Command::Init(_)
         | Command::Installed
         | Command::Hub { .. }
         | Command::Source { .. }
@@ -318,6 +322,17 @@ mod tests {
         assert!(!parse(&["--hub", "--empty"]));
         assert!(parse(&["-H"]));
         assert!(!parse(&["--stored"]));
+    }
+
+    #[test]
+    fn init_takes_yes_and_how_far_back() {
+        let parse = |args: &[&str]| parses(&[&["init"], args].concat());
+        assert!(parse(&[]));
+        assert!(parse(&["--yes"]));
+        assert!(parse(&["-y", "--new"]));
+        assert!(parse(&["-y", "--days", "30"]));
+        assert!(!parse(&["--new", "--days", "7"]));
+        assert!(!parse(&["--ticket", "x"]));
     }
 
     #[test]

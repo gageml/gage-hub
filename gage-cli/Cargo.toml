@@ -29,7 +29,7 @@ tabled = { version = "0.22", features = ["ansi"] }
 textwrap = "0.16"
 # What the browser brings the answer of a login to.
 tiny_http = "0.12"
-tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "time"] }
 toml = { workspace = true }
 toml_edit = "0.25"
 ureq = { workspace = true }

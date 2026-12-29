@@ -74,7 +74,7 @@ fn rows(config: &Config) -> Vec<[String; 2]> {
 }
 
 /// `path` with `~` for the home directory, as a person writes it.
-fn shown(path: &Path) -> String {
+pub fn shown(path: &Path) -> String {
     match env::home_dir().and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf)) {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),

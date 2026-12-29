@@ -14,7 +14,7 @@
 #
 #   just pre-release <version>
 #
-# gage-cli/scripts/install.sh says how to install it.
+# To install it, use https://gage.io/install-pre.sh or https://gage.io/init-pre.sh.
 #
 # A pull request that changes this file builds every target and publishes
 # nothing.
