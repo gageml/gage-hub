@@ -1,0 +1,29 @@
+[package]
+name = "gage-net"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+axum = { workspace = true }
+base64 = "0.22"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
+# No address lookup is used, so nothing but the crypto is asked for.
+iroh = { version = "1.7", default-features = false, features = ["tls-aws-lc-rs"] }
+iroh-relay = { version = "1.7", default-features = false, features = ["tls-aws-lc-rs"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tower = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+# The relay that the tests run.
+iroh = { version = "1.7", default-features = false, features = ["test-utils", "tls-aws-lc-rs"] }
+iroh-relay = { version = "1.7", default-features = false, features = ["server", "tls-aws-lc-rs"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros"] }
+ureq = { workspace = true }
+
+[lints]
+workspace = true

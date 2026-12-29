@@ -1,4 +1,4 @@
-//! The service as an agent of launchd.
+//! The services as agents of launchd.
 
 use std::path::{Path, PathBuf};
 
@@ -8,43 +8,67 @@ use super::{State, variables};
 pub use crate::launchd::is_available;
 use crate::launchd::{Agent, Spec};
 
-const AGENT: Agent = Agent("io.gage.hub");
-
-pub fn state() -> anyhow::Result<State> {
-    AGENT.state()
+/// A service of this program.
+pub struct Unit {
+    agent: Agent,
+    /// What the program is run with.
+    arguments: [&'static str; 3],
+    /// Whether it gives way to what the user does.
+    is_background: bool,
+    /// Where its output goes.
+    log: fn() -> PathBuf,
 }
 
-pub fn program() -> anyhow::Result<Option<PathBuf>> {
-    AGENT.program()
-}
+/// The connector, which copies in the background and so gives way.
+pub const CONNECTOR: Unit = Unit {
+    agent: Agent("io.gage.connector"),
+    arguments: ["connector", "start", "--service"],
+    is_background: true,
+    log: crate::cmd_connector::log_path,
+};
 
-/// The hub answers agents, so it is not made to give way to what the user
-/// does.
-pub fn install(program: &Path) -> anyhow::Result<()> {
-    let program = program
-        .to_str()
-        .with_context(|| format!("{} is not UTF-8", program.display()))?;
-    AGENT
-        .write(&Spec {
-            command: [program, "hub", "start", "--service"]
-                .map(str::to_string)
-                .to_vec(),
-            variables: variables(),
-            restarts: true,
-            is_background: false,
-            log: Some(crate::cmd_hub::log_path()),
-        })
-        .context("installing the service")
-}
+/// The hub, which answers agents and so does not give way.
+pub const HUB: Unit = Unit {
+    agent: Agent("io.gage.hub"),
+    arguments: ["hub", "start", "--service"],
+    is_background: false,
+    log: crate::cmd_hub::log_path,
+};
 
-pub fn start() -> anyhow::Result<()> {
-    AGENT.start().context("starting the service")
-}
+impl Unit {
+    pub fn state(&self) -> anyhow::Result<State> {
+        self.agent.state()
+    }
 
-pub fn stop() -> anyhow::Result<()> {
-    AGENT.stop().context("stopping the service")
-}
+    pub fn program(&self) -> anyhow::Result<Option<PathBuf>> {
+        self.agent.program()
+    }
 
-pub fn uninstall() -> anyhow::Result<bool> {
-    AGENT.uninstall().context("removing the service")
+    pub fn install(&self, program: &Path) -> anyhow::Result<()> {
+        let program = program
+            .to_str()
+            .with_context(|| format!("{} is not UTF-8", program.display()))?;
+        let command = [program].into_iter().chain(self.arguments);
+        self.agent
+            .write(&Spec {
+                command: command.map(str::to_string).collect(),
+                variables: variables(),
+                restarts: true,
+                is_background: self.is_background,
+                log: Some((self.log)()),
+            })
+            .context("installing the service")
+    }
+
+    pub fn start(&self) -> anyhow::Result<()> {
+        self.agent.start().context("starting the service")
+    }
+
+    pub fn stop(&self) -> anyhow::Result<()> {
+        self.agent.stop().context("stopping the service")
+    }
+
+    pub fn uninstall(&self) -> anyhow::Result<bool> {
+        self.agent.uninstall().context("removing the service")
+    }
 }

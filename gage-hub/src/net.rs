@@ -1,0 +1,459 @@
+//! What a hub keeps so that other computers can join it, under where the
+//! hub keeps the rest:
+//!
+//! ```text
+//! secrets/key              the key of the hub
+//! run/listening.json       where the hub listens for the computers that
+//!                          joined, as it said when it last started
+//! run/invites/<digest>     a ticket that was made and not used, with when
+//!                          it expires
+//! data/sites/<key>         a computer that joined, by its key
+//! ```
+//!
+//! A ticket is made by a command that the user runs, while the hub runs as
+//! another process. So the two share only these files: the command writes
+//! an invite, and the hub removes it when a computer comes with its code.
+//!
+//! A hub listens for other computers only while it has a use for that:
+//! while a computer has joined, or a ticket is good (see [`has_others`]).
+//! Nothing else says so, and a hub of one computer is reached by none.
+
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use gage_net::{Admission, HubAddr, Key, PairReply, PairRequest, Ticket};
+use gage_store::{Origin, Store, USER_NAME, hub_user};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tracing::{info, warn};
+
+/// How long a ticket is good for.
+pub const TICKET_TIME: Duration = Duration::from_secs(10 * 60);
+
+fn listening_file(root: &Path) -> PathBuf {
+    root.join("run").join("listening.json")
+}
+
+fn invites(root: &Path) -> PathBuf {
+    root.join("run").join("invites")
+}
+
+fn sites(root: &Path) -> PathBuf {
+    root.join("data").join("sites")
+}
+
+/// The key of the hub that keeps its files under `root`, which is made
+/// when the hub has none.
+pub fn key(root: &Path) -> io::Result<Key> {
+    Key::load_or_create(&root.join("secrets").join("key"))
+}
+
+/// Where the hub that keeps its files under `root` said that it listens
+/// for the computers that joined, when it last started. `None` is a hub
+/// that never ran.
+pub fn listening(root: &Path) -> Option<HubAddr> {
+    let json = fs::read(listening_file(root)).ok()?;
+    serde_json::from_slice(&json).ok()
+}
+
+/// Keep where the hub listens, for the tickets that are made later.
+pub fn keep_listening(root: &Path, addr: &HubAddr) -> io::Result<()> {
+    let file = listening_file(root);
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(file, serde_json::to_vec(addr)?)
+}
+
+/// Forget where the hub listened, when it listens for other computers no
+/// longer.
+pub fn forget_listening(root: &Path) -> io::Result<()> {
+    match fs::remove_file(listening_file(root)) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the hub that keeps its files under `root` has a use for other
+/// computers reaching it: one joined, or a ticket is good. A ticket that
+/// expired is removed.
+pub fn has_others(root: &Path) -> bool {
+    let has_site = fs::read_dir(sites(root)).is_ok_and(|mut sites| sites.next().is_some());
+    let mut has_invite = false;
+    for invite in fs::read_dir(invites(root)).into_iter().flatten().flatten() {
+        let expires = fs::read_to_string(invite.path())
+            .ok()
+            .and_then(|text| text.trim().parse::<u64>().ok());
+        if expires.is_some_and(|expires| now() < expires) {
+            has_invite = true;
+        } else {
+            // One that is taken at this moment is gone already.
+            drop(fs::remove_file(invite.path()));
+        }
+    }
+    has_site || has_invite
+}
+
+/// How long a hub that runs has to listen for other computers once a
+/// ticket asks it to.
+pub const OPEN_TIME: Duration = Duration::from_secs(10);
+
+/// Make a ticket with which one computer can join the hub that keeps its
+/// files under `root`, within [`TICKET_TIME`]. The hub is reached at
+/// `addrs`, or where it says that it listens when there are none.
+///
+/// A hub that does not listen for other computers yet does once it sees
+/// the ticket, and is waited for as long as `wait`. The error of one that
+/// does not says so.
+pub fn invite(root: &Path, addrs: &[SocketAddr], wait: Duration) -> io::Result<Ticket> {
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(io::Error::other)?;
+    let code = hex(&random);
+    let invites = invites(root);
+    fs::create_dir_all(&invites)?;
+    let expires = now() + TICKET_TIME.as_secs();
+    let invite = invites.join(digest(&code));
+    fs::write(&invite, expires.to_string())?;
+    let started = Instant::now();
+    let mut hub = loop {
+        if let Some(hub) = listening(root) {
+            break hub;
+        }
+        if started.elapsed() >= wait {
+            drop(fs::remove_file(&invite));
+            let why = "the hub does not listen for other computers";
+            return Err(io::Error::new(ErrorKind::NotFound, why));
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    if !addrs.is_empty() {
+        hub.addrs = addrs.to_vec();
+    }
+    Ok(Ticket { hub, code })
+}
+
+/// Whether `ticket` of the hub that keeps its files under `root` was not
+/// used yet. The hub removes a ticket when a computer comes with it.
+pub fn is_pending(root: &Path, ticket: &Ticket) -> bool {
+    invites(root).join(digest(&ticket.code)).exists()
+}
+
+/// A computer that joined a hub.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Joined {
+    /// The public half of its key.
+    pub key: String,
+    /// What the computer is called.
+    pub name: String,
+    /// What its site is known by, when it said. Its requests are then
+    /// those of that site and of no other.
+    pub site_id: Option<String>,
+    /// What names the token that the hub issued it, which is not the
+    /// token.
+    #[serde(default)]
+    pub token_id: Option<String>,
+}
+
+/// The computers that joined the hub that keeps its files under `root`,
+/// by name.
+pub fn joined(root: &Path) -> io::Result<Vec<Joined>> {
+    let entries = match fs::read_dir(sites(root)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut joined = Vec::new();
+    for entry in entries {
+        // A file that does not say who joined admits nobody, so it is of
+        // no computer.
+        joined.extend(serde_json::from_slice::<Joined>(&fs::read(entry?.path())?).ok());
+    }
+    joined.sort_by(|a, b| (&a.name, &a.key).cmp(&(&b.name, &b.key)));
+    Ok(joined)
+}
+
+/// Have the hub that keeps its files under `root` no longer answer the
+/// computer whose key starts with `key`. Returns the computer, or `None`
+/// when no one computer has such a key.
+///
+/// The sessions that the computer sent stay. The token that the hub issued
+/// it proves nothing from then on, also to a hub that runs.
+pub fn remove(root: &Path, key: &str) -> io::Result<Option<Joined>> {
+    let mut found = joined(root)?;
+    found.retain(|joined| joined.key.starts_with(key));
+    let [joined] = found.as_slice() else {
+        return Ok(None);
+    };
+    forget(root, joined)?;
+    Ok(Some(joined.clone()))
+}
+
+/// Have `joined` no longer be a computer of the hub that keeps its files
+/// under `root`, and its token prove nothing.
+fn forget(root: &Path, joined: &Joined) -> io::Result<()> {
+    fs::remove_file(sites(root).join(&joined.key))?;
+    match &joined.token_id {
+        Some(id) => gage_store::revoke_token(root, id),
+        None => Ok(()),
+    }
+}
+
+/// The computers that joined a hub, and the tickets that are good.
+pub struct Admitted {
+    root: PathBuf,
+    store: Arc<Store>,
+}
+
+impl Admitted {
+    pub fn new(root: &Path, store: Arc<Store>) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            store,
+        }
+    }
+
+    /// Take the invite that `code` is of, so that it is good once. `false`
+    /// is a code that no ticket has, or one whose ticket was used or has
+    /// expired.
+    fn take_invite(&self, code: &str) -> bool {
+        let path = invites(&self.root).join(digest(code));
+        let expires = fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| text.trim().parse::<u64>().ok());
+        // Removed whether it is good or not. Only the one who removes it
+        // has it, when two come with the same code.
+        let is_taken = fs::remove_file(&path).is_ok();
+        is_taken && expires.is_some_and(|expires| now() < expires)
+    }
+
+    /// The computer with the key `id`, when it joined and was not removed.
+    pub fn joined(&self, id: &str) -> Option<Joined> {
+        let json = fs::read(sites(&self.root).join(id)).ok()?;
+        serde_json::from_slice(&json).ok().filter(|_| is_id(id))
+    }
+}
+
+impl Admission for Admitted {
+    fn is_admitted(&self, id: &str) -> bool {
+        self.joined(id).is_some()
+    }
+
+    fn pair(&self, id: &str, request: PairRequest) -> PairReply {
+        if !is_id(id) || !self.take_invite(&request.code) {
+            return PairReply::Refused("ticket is used or expired".to_string());
+        }
+        let origin = Origin::computer(request.name.as_deref(), None);
+        let secret = match self.store.issue_token(&hub_user(), origin) {
+            Ok(secret) => secret,
+            Err(e) => {
+                warn!("a computer with a good ticket was not admitted: {e}");
+                return PairReply::Refused("the hub could not admit this computer".to_string());
+            }
+        };
+        let sites = sites(&self.root);
+        let joined = Joined {
+            key: id.to_string(),
+            name: request.name.unwrap_or_default(),
+            site_id: request.site_id.filter(|id| !id.is_empty()),
+            token_id: Some(gage_store::token_id(&secret)),
+        };
+        let kept = fs::create_dir_all(&sites)
+            .and_then(|()| serde_json::to_vec(&joined).map_err(io::Error::from))
+            .and_then(|json| fs::write(sites.join(id), json));
+        if let Err(e) = kept {
+            warn!("the key of a computer was not kept: {e}");
+            return PairReply::Refused("the hub could not admit this computer".to_string());
+        }
+        PairReply::Paired {
+            secret,
+            login: USER_NAME.to_string(),
+        }
+    }
+}
+
+/// Whether `id` is the public half of a key as it is written, and so can
+/// be the name of a file.
+fn is_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn digest(code: &str) -> String {
+    hex(&Sha256::digest(code.as_bytes()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// UNIX time in seconds.
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| since.as_secs())
+}
+
+/// Refuse a request of a computer that was removed since it connected, and
+/// one that names another site than the computer joined as.
+///
+/// This is for the requests of other computers, each of which says in
+/// [`gage_net::KEY`] whose it is.
+pub async fn of_its_site(
+    State(admitted): State<Arc<Admitted>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let key = told(&request, gage_net::KEY);
+    let Some(joined) = key.and_then(|key| admitted.joined(&key)) else {
+        return (StatusCode::UNAUTHORIZED, REMOVED).into_response();
+    };
+    let named = told(&request, gage_store::SITE_ID);
+    if let (Some(named), Some(site_id)) = (named, joined.site_id)
+        && named != site_id
+    {
+        let other = "This computer joined the hub as another site.";
+        return (StatusCode::FORBIDDEN, other).into_response();
+    }
+    next.run(request).await
+}
+
+/// Where a computer that joined asks to be one no longer.
+pub const LEAVE: &str = "/leave";
+
+/// Have the computer that asks be one of the hub no longer, as `gage leave`
+/// asks. Whose request it is says [`gage_net::KEY`], which the hub set, so
+/// a computer removes itself and no other.
+pub async fn leave(State(admitted): State<Arc<Admitted>>, request: Request) -> Response {
+    let key = told(&request, gage_net::KEY);
+    let Some(joined) = key.and_then(|key| admitted.joined(&key)) else {
+        return (StatusCode::UNAUTHORIZED, REMOVED).into_response();
+    };
+    match forget(&admitted.root, &joined) {
+        Ok(()) => {
+            info!(name = joined.name, key = joined.key, "a computer left");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => {
+            warn!(
+                key = joined.key,
+                "a computer that left was not removed: {e}"
+            );
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+/// The value of the header `name` of `request`, when it has one.
+fn told(request: &Request, name: &str) -> Option<String> {
+    let value = request.headers().get(name)?;
+    value.to_str().ok().map(str::to_string)
+}
+
+/// What an agent or a connector is told when its computer was removed.
+const REMOVED: &str = "This computer was removed from the hub. Tell the user this, and that \
+                       running `gage join` with a new ticket connects it again.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(code: &str) -> PairRequest {
+        PairRequest {
+            code: code.to_string(),
+            name: Some("box".to_string()),
+            site_id: Some("site-1".to_string()),
+        }
+    }
+
+    #[test]
+    fn a_ticket_is_pending_until_it_is_made_and_no_longer() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        keep_listening(
+            root,
+            &HubAddr {
+                id: "hub".to_string(),
+                addrs: Vec::new(),
+                relay: None,
+            },
+        )
+        .unwrap();
+        let ticket = invite(root, &[], Duration::ZERO).unwrap();
+        assert!(is_pending(root, &ticket));
+        fs::remove_file(invites(root).join(digest(&ticket.code))).unwrap();
+        assert!(!is_pending(root, &ticket));
+    }
+
+    #[test]
+    fn a_ticket_admits_one_computer_once_and_for_a_while() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        // A hub that does not listen makes no ticket, and keeps no invite.
+        assert!(!has_others(root));
+        let refused = invite(root, &[], Duration::ZERO).unwrap_err();
+        assert!(refused.to_string().contains("does not listen"));
+        assert!(!has_others(root));
+        let hub = HubAddr {
+            id: key(root).unwrap().id(),
+            addrs: vec!["127.0.0.1:7433".parse().unwrap()],
+            relay: None,
+        };
+        keep_listening(root, &hub).unwrap();
+        let store = Arc::new(Store::open(root).unwrap());
+        let admitted = Admitted::new(root, Arc::clone(&store));
+        let (first, second) = ("a".repeat(64), "b".repeat(64));
+
+        let ticket = invite(root, &[], Duration::ZERO).unwrap();
+        assert_eq!(ticket.hub, hub);
+        // A ticket that is good is a use for other computers.
+        assert!(has_others(root));
+        assert!(!admitted.is_admitted(&first));
+        let PairReply::Paired { secret, login } = admitted.pair(&first, request(&ticket.code))
+        else {
+            panic!("a good ticket was refused");
+        };
+        assert_eq!(login, USER_NAME);
+        assert_eq!(store.user(&secret).unwrap(), Some(hub_user()));
+        assert!(admitted.is_admitted(&first));
+        let of_first = admitted.joined(&first).unwrap();
+        assert_eq!(
+            (of_first.name.as_str(), of_first.site_id.as_deref()),
+            ("box", Some("site-1"))
+        );
+        assert_eq!(joined(root).unwrap(), std::slice::from_ref(&of_first));
+        // The ticket was used.
+        let again = admitted.pair(&second, request(&ticket.code));
+        assert!(matches!(again, PairReply::Refused(_)));
+        assert!(!admitted.is_admitted(&second));
+
+        // One that expired is not good, and neither is a code of no ticket.
+        let late = invite(root, &["10.0.0.1:1".parse().unwrap()], Duration::ZERO).unwrap();
+        assert_eq!(late.hub.addrs, ["10.0.0.1:1".parse().unwrap()]);
+        let path = invites(root).join(digest(&late.code));
+        fs::write(path, (now() - 1).to_string()).unwrap();
+        let expired = admitted.pair(&second, request(&late.code));
+        assert!(matches!(expired, PairReply::Refused(_)));
+        let unknown = admitted.pair(&second, request("no-such-code"));
+        assert!(matches!(unknown, PairReply::Refused(_)));
+        // What is not a key names no file.
+        assert!(!admitted.is_admitted("../sites"));
+
+        // A computer that is removed is not answered, and is named by the
+        // start of its key.
+        assert_eq!(remove(root, "b").unwrap(), None);
+        assert_eq!(remove(root, "aaaa").unwrap(), Some(of_first));
+        assert!(!admitted.is_admitted(&first));
+        // Its token proves nobody, though no store was told.
+        assert_eq!(store.user(&secret).unwrap(), None);
+        assert!(joined(root).unwrap().is_empty());
+        // With no computer and no ticket there is no use for others.
+        assert!(!has_others(root));
+    }
+}

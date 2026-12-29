@@ -11,11 +11,11 @@ use gage_connector::wire::{SITE, display_string};
 use serde_json::{Map, Value, json};
 
 use crate::agent::{self, Agent};
-use crate::checks::{Level, tone};
+use crate::checks::{Level, Report, tone};
 use crate::cmd_auth;
 use crate::dialog::{self, DialogError, DialogResult};
 use crate::error::CliError;
-use crate::table::{StatusLine, StatusRow, status_table};
+use crate::table::{StatusLine, StatusRow};
 
 #[derive(Subcommand)]
 pub enum McpCommand {
@@ -104,6 +104,11 @@ fn ask(client: &Client) -> Result<(), String> {
 
 /// Whether the hub answers over MCP, and whether each agent has it.
 fn status(client: &Client) -> Result<(), CliError> {
+    report(client).print()
+}
+
+/// Whether each agent of this computer has the hub of `client`.
+pub fn report(client: &Client) -> Report {
     let wanted = format!("{}/mcp", client.server());
     let row = |label: &str, value: String, level: Level, fix: Option<String>| {
         StatusLine::Row(StatusRow {
@@ -154,11 +159,10 @@ fn status(client: &Client) -> Result<(), CliError> {
         Level::Ok => "MCP is working without issues",
         Level::Problem => "MCP has a problem",
     };
-    println!("{}", status_table(title, lines, tone(worst)));
-    if worst == Level::Problem {
-        Err(CliError::exit(1))
-    } else {
-        Ok(())
+    Report {
+        title: title.to_string(),
+        level: worst,
+        lines,
     }
 }
 

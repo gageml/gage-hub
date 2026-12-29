@@ -22,8 +22,9 @@ request.
 
 ## What it protects
 
-The hub listens on `127.0.0.1`, so nothing on your network can reach it. The
-token protects against what's on your own computer:
+For requests over HTTP the hub listens on `127.0.0.1`, so nothing on your
+network can reach it that way. The token protects against what's on your own
+computer:
 
 - **Other user accounts.** They can reach the hub's port, but they can't read
   your token.
@@ -60,3 +61,27 @@ accepts.
 The token is sent in plain HTTP. On `127.0.0.1` it never leaves your computer.
 If you start the hub with `--listen` on a network address, anyone on that
 network who can see the traffic can read the token and your sessions.
+
+## Other computers
+
+A hub that only its own computer uses listens on `127.0.0.1` and nowhere else.
+
+When you run [`gage hub invite`](../commands/hub), the hub opens a UDP port on
+every address of its computer, for the computer that you invite. The port has
+the same number as the hub's address, 7433 unless you changed it. It stays open
+while an invite is good or a computer has joined. When you remove the last
+computer, the hub closes it.
+
+Each computer has a key, and the hub knows a computer by it:
+
+- **The hub answers only the keys of computers that joined.** Any other gets a
+  refusal and nothing else.
+- **A computer joins with a ticket.** `gage hub invite` makes one. It is good
+  once, and for ten minutes.
+- **Everything sent between the two is encrypted.**
+
+A computer that joined also gets a token, and sends it with each request as this
+computer does.
+
+`gage hub remove` on the hub's computer, or `gage leave` on the other one, makes
+the hub stop answering that computer. Its token stops working too.

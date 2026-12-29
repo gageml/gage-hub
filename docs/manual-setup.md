@@ -240,6 +240,47 @@ starts, run this once:
 loginctl enable-linger
 ```
 
+## Another computer
+
+To use the hub from another computer, invite it. On the computer with the hub,
+run:
+
+```shell
+gage hub invite
+```
+
+This shows a `gage join` command and waits. Copy the whole command and run it on
+the other computer within ten minutes.
+
+On the other computer, start a connector:
+
+```shell
+gage connector start --foreground --new
+```
+
+Back on the hub's computer, confirm that the other computer joined:
+
+```shell
+gage hub sites
+```
+
+On the other computer, install Gage MCP for your agents as before:
+
+```shell
+gage mcp install
+```
+
+The agents there reach the hub through the connector, so it has to be running.
+To keep it running, install it as a service:
+
+```shell
+gage connector install --new
+gage connector start
+```
+
+To remove a computer, run `gage hub remove` on the hub's computer with the key
+that `gage hub sites` shows.
+
 ## Summary
 
 In this guide you installed Gage hub in steps ending with a hub that runs as a

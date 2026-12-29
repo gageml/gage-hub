@@ -2,24 +2,30 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use anyhow::Context;
 use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand};
-use gage_connector::client::Client;
+use gage_connector::client::{Client, LOG_IN};
+use gage_connector::error::{guidance, guided};
 
 use crate::error::CliError;
+use crate::link::Joined;
 
 mod agent;
 mod checks;
 mod cmd_auth;
 mod cmd_connector;
 mod cmd_hub;
+mod cmd_join;
 mod cmd_mcp;
 mod cmd_query;
 mod cmd_sessions;
 mod cmd_source;
+mod cmd_status;
 mod dialog;
 mod error;
 #[cfg(target_os = "macos")]
 mod launchd;
+mod link;
 mod program;
 mod progress;
 mod server;
@@ -59,6 +65,12 @@ struct Cli {
 enum Command {
     /// Set up Gage
     Init,
+
+    /// Show how Gage stands on this computer
+    ///
+    /// Says in one box what 'gage hub status', 'gage connector status', and
+    /// 'gage mcp status' say. Ends with 1 when any of them has a problem.
+    Status,
 
     /// Manage sessions
     Session {
@@ -104,6 +116,22 @@ enum Command {
         command: cmd_hub::HubCommand,
     },
 
+    /// Join a hub on another computer
+    ///
+    /// Has this computer use the hub that made the ticket. 'gage hub invite'
+    /// on the hub's computer shows the whole command to run. A ticket is
+    /// good once, and for ten minutes.
+    Join {
+        /// The ticket that 'gage hub invite' made
+        ticket: String,
+    },
+
+    /// Leave the hub that this computer joined
+    ///
+    /// This computer no longer uses the hub. The sessions that it sent
+    /// stay there.
+    Leave,
+
     /// What the installer runs
     #[command(hide = true)]
     Installed,
@@ -119,7 +147,10 @@ fn main() -> ExitCode {
         // SAFETY: no other thread was started yet
         unsafe { env::set_var("GAGE_HOME", home) };
     }
-    exit_code(run(&cli))
+    let result = run(&cli);
+    // The hub that this computer joined is told that the program ends.
+    link::close();
+    exit_code(result)
 }
 
 fn run(cli: &Cli) -> Result<(), CliError> {
@@ -131,16 +162,47 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         // What runs a hub does not ask one.
         Command::Hub { command } => return cmd_hub::run(command, VERSION),
         Command::Source { command } => return cmd_source::run(command),
+        Command::Join { ticket } => return cmd_join::run(ticket),
+        Command::Leave => return cmd_join::leave(),
         command => command,
     };
-    let client = Client::new(&server::url(cli.server.as_deref(), &cmd_hub::root()));
-    match command {
+    // A computer that joined a hub has it at an address of its own, for as
+    // long as the pipe to it is there. The connector keeps the pipe.
+    let joined = Joined::load().context("reading the hub that was joined")?;
+    // A command that manages the connector asks no hub, and would have the
+    // address of the pipe when the connector that it starts wants it.
+    let keeps = matches!(command, Command::Connector { command } if command.runs());
+    if keeps || !matches!(command, Command::Connector { .. }) {
+        link::start(keeps)?;
+    }
+    let joined = joined.map(|joined| joined.url());
+    let is_joined = joined.is_some();
+    let named = cli.server.clone().or(joined);
+    let client = Client::new(&server::url(named.as_deref(), &cmd_hub::root()));
+    let result = match command {
+        Command::Status => cmd_status::run(&client, VERSION),
         Command::Session { command } => cmd_sessions::run(command, &client),
         Command::Query(args) => cmd_query::run(&client, args),
         Command::Mcp { command } => cmd_mcp::run(command, &client),
         Command::Connector { command } => cmd_connector::run(command, &client, VERSION),
         // These were run above, before a hub was asked.
-        Command::Init | Command::Installed | Command::Hub { .. } | Command::Source { .. } => Ok(()),
+        Command::Init
+        | Command::Installed
+        | Command::Hub { .. }
+        | Command::Source { .. }
+        | Command::Join { .. }
+        | Command::Leave => Ok(()),
+    };
+    // A hub that a computer joined issues it no token again when it starts,
+    // so what the error of a hub on this computer advises is of no use.
+    match result {
+        Err(CliError::Other(e)) if is_joined && guidance(&e) == Some(LOG_IN) => Err(guided(
+            "the hub does not take the token of this computer",
+            "The computer may have been removed from the hub. Run 'gage hub invite' on the hub \
+             computer, and run the command that it shows here.",
+        )
+        .into()),
+        result => result,
     }
 }
 

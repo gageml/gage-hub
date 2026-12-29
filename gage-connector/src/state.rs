@@ -45,17 +45,23 @@ pub struct Activity {
     pub site: String,
     /// When this was saved, in UNIX seconds.
     pub updated: i64,
+    /// Whether the connector runs in the hub of this computer, and not as
+    /// a program of its own.
+    #[serde(default)]
+    pub in_hub: bool,
 }
 
 impl Activity {
-    /// What a connector that is about to start says.
-    pub fn new(version: &str, server: &str, site: &str) -> Self {
+    /// What a connector that is about to start says. `in_hub` is whether
+    /// the hub of this computer runs it.
+    pub fn new(version: &str, server: &str, site: &str, in_hub: bool) -> Self {
         Self {
             phase: Phase::Starting,
             version: version.to_string(),
             server: server.to_string(),
             site: site.to_string(),
             updated: 0,
+            in_hub,
         }
     }
 

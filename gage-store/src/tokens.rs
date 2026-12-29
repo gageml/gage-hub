@@ -116,6 +116,17 @@ pub fn id_of(token: &str) -> String {
     hex(&Sha256::digest(token.as_bytes()))
 }
 
+/// Make the token that `id` names, of those kept in `dir`, prove nothing
+/// from here on. It is for one who knows a token by what names it and does
+/// not have the token.
+pub fn revoke_id(dir: &Path, id: &str) -> io::Result<()> {
+    // What names a token is a file of its own, and nothing else is.
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(());
+    }
+    remove(&dir.join(file_name(id)))
+}
+
 fn file_name(id: &str) -> String {
     format!("{id}.json")
 }

@@ -80,7 +80,9 @@ creates it. A computer that has no hub has no `hub` directory.
 :::note
 
 So far the hub uses `config/listen.json`, `data/sessions/`, `secrets/issued/`,
-`cache/index/`, `cache/results/`, and `run/hub.log`.
+`cache/index/`, `cache/results/`, and `run/hub.log`. For the computers that
+[join](../commands/join) it uses `secrets/key`, `data/sites/`,
+`run/listening.json`, and `run/invites/`.
 The rest is where each thing goes when the hub has it.
 
 :::
@@ -93,15 +95,19 @@ or sends sessions creates it.
 
 ```text
 ~/.gage/connector/
+├── config/
+│   └── hub.json             the hub on another computer that this one joined
 ├── data/
 │   ├── site-id              what this site is known by, whatever it is called
 │   └── query-history        what you typed at the `gage query` prompt
 ├── secrets/
+│   ├── key                  the key of this computer, for a hub that it joined
 │   └── credential.json      the token that the hub issued to this computer
 ├── cache/
 │   └── summaries/           the title and the size of each session that was listed
 └── run/
     ├── lock                 held by the connector while it runs
+    ├── connector.log        what a connector that runs as a service logs (macOS)
     └── activity.json        what the connector is doing, for `gage connector status`
 ```
 

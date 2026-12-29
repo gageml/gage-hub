@@ -1,14 +1,14 @@
 //! The `hub` commands: the hub of this computer.
 
 use std::env;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind, IsTerminal};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use clap::{Args, Subcommand};
 use cliclack as cli;
 use gage_connector::client::Client;
@@ -19,15 +19,17 @@ use gage_connector::run::Shows;
 use gage_connector::site;
 use gage_hub::{Hub, Status};
 
-use crate::checks::{Level, tone};
+use crate::checks::{Level, Report, tone};
 use crate::cmd_auth;
-use crate::cmd_connector::{self, FromArgs, Terminal};
-use crate::dialog;
+use crate::cmd_connector::{self, FromArgs, Quiet, Terminal};
+use crate::cmd_join::short;
+use crate::dialog::{self, DialogError, DialogResult};
 use crate::error;
 use crate::error::CliError;
+use crate::link;
 use crate::service::{self, State};
 use crate::stop;
-use crate::table::{StatusLine, StatusRow, status_table};
+use crate::table::{self, StatusLine, StatusRow};
 
 #[derive(Subcommand)]
 pub enum HubCommand {
@@ -55,11 +57,40 @@ pub enum HubCommand {
     /// Stops the service until the next login, or until it is started.
     Stop,
 
+    /// Restart hub
+    ///
+    /// Stops the service and starts it again, as after a change to the
+    /// config. A hub that does not run is started.
+    Restart,
+
     /// Show hub status
     ///
     /// Says whether the hub of this computer runs, where it is reached,
     /// and what it keeps. Ends with 1 when it does not run.
     Status,
+
+    /// Invite another computer to join the hub
+    ///
+    /// Shows the command to run on the other computer, and waits for that
+    /// computer to join. The command is good once, and for ten minutes.
+    /// Without a terminal it prints the command alone.
+    Invite {
+        /// Address at which the other computer reaches the hub [default:
+        /// those the hub listens on]
+        #[arg(long, value_name = "ADDR:PORT")]
+        address: Vec<SocketAddr>,
+    },
+
+    /// List the computers that joined the hub
+    Sites,
+
+    /// Remove a computer that joined the hub
+    ///
+    /// The hub no longer answers it. The sessions that it sent stay.
+    Remove {
+        /// Start of the key of the computer, as 'gage hub sites' shows it
+        key: String,
+    },
 }
 
 #[derive(Args)]
@@ -121,8 +152,150 @@ pub fn run(command: &HubCommand, version: &str) -> Result<(), CliError> {
         HubCommand::Uninstall(args) => uninstall(args.yes),
         HubCommand::Start(args) => Ok(start(args, version)?),
         HubCommand::Stop => Ok(stop()?),
+        HubCommand::Restart => Ok(restart()?),
         HubCommand::Status => status(),
+        HubCommand::Invite { address } => invite(address),
+        HubCommand::Sites => Ok(sites()?),
+        HubCommand::Remove { key } => Ok(remove(key)?),
     }
+}
+
+/// Whether this Gage home has a hub of its own that runs or is installed
+/// to. One that never had a hub has no directory of one, whatever runs for
+/// another home.
+pub fn runs_here() -> anyhow::Result<bool> {
+    let root = root();
+    Ok(root.is_dir() && (service_state()? != State::NotInstalled || answers(&root)))
+}
+
+/// Fail on a computer that joined a hub on another, which has the token of
+/// that hub and its agents there.
+fn check_not_joined() -> anyhow::Result<()> {
+    if link::Joined::load()
+        .context("reading the hub that was joined")?
+        .is_some()
+    {
+        return Err(guided(
+            "this computer joined a hub on another computer",
+            "To run as a hub, first leave the joined hub by running 'gage leave' here.",
+        ));
+    }
+    Ok(())
+}
+
+fn sites() -> anyhow::Result<()> {
+    let joined = gage_hub::net::joined(&root()).context("reading the computers that joined")?;
+    if joined.is_empty() {
+        println!("No computer joined");
+        return Ok(());
+    }
+    let rows = joined.iter().map(|joined| {
+        let site = joined.site_id.clone().unwrap_or_default();
+        [joined.name.clone(), short(&joined.key).to_string(), site]
+    });
+    table::print_names(["Name", "Key", "Site"], rows.collect());
+    Ok(())
+}
+
+fn remove(key: &str) -> anyhow::Result<()> {
+    let removed = gage_hub::net::remove(&root(), key).context("removing the computer")?;
+    let Some(removed) = removed else {
+        return Err(guided(
+            format!("no one computer has a key starting with {key}"),
+            "Use 'gage hub sites' to list the keys.",
+        ));
+    };
+    println!("Removed {} ({})", removed.name, short(&removed.key));
+    Ok(())
+}
+
+/// The command that joins the hub under `root`, for another computer to
+/// run. The hub is reached at `addresses`, or where it listens.
+fn join_command(
+    root: &Path,
+    addresses: &[SocketAddr],
+) -> anyhow::Result<(gage_net::Ticket, String)> {
+    if !answers(root) {
+        return Err(guided("the hub is not running", "Use 'gage hub start'."));
+    }
+    let wait = gage_hub::net::OPEN_TIME;
+    // A hub that is up to date listens within a moment of the ticket.
+    let ticket = gage_hub::net::invite(root, addresses, wait).map_err(|e| match e.kind() {
+        ErrorKind::NotFound => guided(
+            "the hub is not listening for other computers",
+            format!(
+                "Use 'gage hub restart' if you upgraded Gage. Otherwise {} for the hub logs.",
+                service_log()
+            ),
+        ),
+        _ => anyhow::Error::new(e).context("making a ticket"),
+    })?;
+    let command = format!("gage join {}", ticket.encode());
+    Ok((ticket, command))
+}
+
+fn invite(addresses: &[SocketAddr]) -> Result<(), CliError> {
+    let minutes = gage_hub::net::TICKET_TIME.as_secs() / 60;
+    // What a script reads is the command alone.
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        let (_, command) = join_command(&root(), addresses)?;
+        println!("{command}");
+        eprintln!("Run this command on the other computer within {minutes} minutes");
+        return Ok(());
+    }
+    dialog::run("Invite a computer", || {
+        let root = root();
+        let (ticket, command) = join_command(&root, addresses)?;
+        // The command is on a line of its own, so that it can be copied.
+        cli::log::info(format!(
+            "Run this command on the other computer within {minutes} minutes:\n\n{command}"
+        ))?;
+        wait_for_join(&root, &ticket)
+    })
+}
+
+/// How often the hub is looked at for the computer that joins.
+const JOIN_LOOK: Duration = Duration::from_millis(500);
+
+/// Wait until a computer joined the hub under `root` with `ticket`, or the
+/// ticket is good no longer, and say which it was.
+fn wait_for_join(root: &Path, ticket: &gage_net::Ticket) -> Result<DialogResult, DialogError> {
+    let before = gage_hub::net::joined(root).context("reading the computers that joined")?;
+    let spinner = cli::spinner();
+    spinner.start("Waiting for the computer to join");
+    let started = Instant::now();
+    while gage_hub::net::is_pending(root, ticket) {
+        if dialog::interrupted() {
+            spinner.clear();
+            return Ok("Stopped waiting. The join command is valid until used or expired.".into());
+        }
+        if started.elapsed() > gage_hub::net::TICKET_TIME {
+            spinner.clear();
+            return Err(DialogError::Failed(
+                "The join command expired. Run 'gage hub invite' to generate a new ticket."
+                    .to_string(),
+            ));
+        }
+        thread::sleep(JOIN_LOOK);
+    }
+    spinner.clear();
+    // The hub removes the ticket before it records who came with it.
+    let mut name = None;
+    let looked = Instant::now();
+    while name.is_none() && looked.elapsed() < START_TIME {
+        let joined = gage_hub::net::joined(root).context("reading the computers that joined")?;
+        let new = joined.into_iter().find(|joined| !before.contains(joined));
+        name = new.map(|joined| joined.name);
+        if name.is_none() {
+            thread::sleep(JOIN_LOOK);
+        }
+    }
+    Ok(match name {
+        Some(name) => format!("{name} joined hub"),
+        // One that joined before is there as it was.
+        None => "Joined hub".to_string(),
+    }
+    .into())
 }
 
 /// How a hub is run in a terminal.
@@ -147,8 +320,13 @@ pub fn log_path() -> PathBuf {
 }
 
 /// Whether the hub under `root` answers where it listens. A refusal is
-/// also the answer of a hub that runs.
+/// also the answer of a hub that runs. A hub of another Gage home, as of
+/// another user, can answer at the same address, and is not this one: a
+/// hub that never ran has no directory.
 fn answers(root: &Path) -> bool {
+    if !root.is_dir() {
+        return false;
+    }
     let address = listening(root);
     // A token is sent only to the hub that issued it.
     let url = format!("http://{address}");
@@ -163,39 +341,40 @@ fn answers(root: &Path) -> bool {
     )
 }
 
-/// Whether the hub runs a connector, and since when its sessions are to
-/// have changed, as `connector`, `no_connector`, and `from` say on top of
-/// the config.
+/// Whether the hub runs a connector, as `connector` and `no_connector` say
+/// on top of the config. Which sessions to copy, as `from` says, is only
+/// for a hub that runs one. `doing` is what the command does to the hub, as
+/// `installing`.
 fn connector_asked(
     config: &Config,
     connector: bool,
     no_connector: bool,
     from: &FromArgs,
+    doing: &str,
 ) -> anyhow::Result<bool> {
     let has_connector = !no_connector && (connector || config.hub.connector);
     if from.is_given() && !has_connector {
-        return Err(guided(
-            "--new and --days are for a hub that runs a connector",
-            "Use --connector to run one in the hub.",
-        ));
+        bail!("--new and --days require --connector when {doing} a hub");
     }
     Ok(has_connector)
 }
 
 fn install(args: &InstallArgs) -> Result<(), CliError> {
     dialog::run("Install hub", || {
+        check_not_joined()?;
         if !service::is_available() {
-            return Err(guided(
-                "this system cannot keep the hub running in the background",
-                format!("Use '{FOREGROUND}' to run it."),
-            )
-            .into());
+            return Err(service::unavailable("the hub", FOREGROUND).into());
         }
         let path = config::path();
         let mut config = Config::load(&path)?;
-        let has_connector =
-            connector_asked(&config, args.connector, args.no_connector, &args.from)?;
-        let state = service::state()?;
+        let has_connector = connector_asked(
+            &config,
+            args.connector,
+            args.no_connector,
+            &args.from,
+            "installing",
+        )?;
+        let state = service::HUB.state()?;
         if state != State::Running && answers(&root()) {
             return Err(in_terminal().into());
         }
@@ -214,9 +393,9 @@ fn install(args: &InstallArgs) -> Result<(), CliError> {
             config.connect.save(&path)?;
         }
         let program = env::current_exe().context("finding this program")?;
-        service::install(&program)?;
-        if !lingers() {
-            cli::log::info(linger())?;
+        service::HUB.install(&program)?;
+        if let Some(hint) = service::linger_hint("The hub") {
+            cli::log::info(hint)?;
         }
         // One that ran was the program as it was before.
         if state == State::Running {
@@ -227,40 +406,6 @@ fn install(args: &InstallArgs) -> Result<(), CliError> {
     })
 }
 
-/// What a user is told whose services end when they log out, as those of
-/// a server do unless it is told otherwise. The command is on a line of its
-/// own and in the color of a command, to be copied.
-fn linger() -> String {
-    let command = console::style("loginctl enable-linger").cyan();
-    format!(
-        "The hub runs while you are logged in. To have it run from when the computer starts, \
-         run:\n\n{command}"
-    )
-}
-
-/// Whether the services of this user go on when the user is not logged in.
-/// What cannot be asked is taken to be so, and nothing is said.
-#[cfg(target_os = "linux")]
-fn lingers() -> bool {
-    use std::process::{Command, Stdio};
-
-    let shown = Command::new("loginctl")
-        .args(["show-user", "--property", "Linger", "--value"])
-        .arg(env::var_os("USER").unwrap_or_default())
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    shown.map_or(true, |shown| {
-        String::from_utf8_lossy(&shown.stdout).trim() != "no"
-    })
-}
-
-/// Only systemd ends the services of a user who logs out.
-#[cfg(not(target_os = "linux"))]
-fn lingers() -> bool {
-    true
-}
-
 fn uninstall(yes: bool) -> Result<(), CliError> {
     dialog::run("Uninstall hub", || {
         if service_state()? == State::NotInstalled {
@@ -268,13 +413,13 @@ fn uninstall(yes: bool) -> Result<(), CliError> {
         }
         if !yes {
             let text = format!(
-                "This will uninstall the Gage hub service. Your sessions in {} stay.",
+                "This will uninstall the Gage hub service. Your sessions in {} are not deleted.",
                 root().display()
             );
             cli::log::info(dialog::wrap_text(&console::Term::stdout(), &text))?;
         }
         dialog::confirm_prompt(yes, "Continue?", false)?;
-        service::uninstall()?;
+        service::HUB.uninstall()?;
         Ok("Hub is uninstalled".into())
     })
 }
@@ -285,7 +430,7 @@ fn service_state() -> anyhow::Result<State> {
     if !service::is_available() {
         return Ok(State::NotInstalled);
     }
-    service::state()
+    service::HUB.state()
 }
 
 /// The error of a command for the service when a hub runs in a terminal.
@@ -306,7 +451,7 @@ fn check_installed() -> anyhow::Result<()> {
     }
     // Starting it would run that program, and not the one that was asked.
     let this = env::current_exe().context("finding this program")?;
-    let installed = service::program().ok().flatten();
+    let installed = service::HUB.program().ok().flatten();
     if let Some(installed) = installed
         && installed.canonicalize().ok() != this.canonicalize().ok()
     {
@@ -324,23 +469,40 @@ fn check_installed() -> anyhow::Result<()> {
 /// Start the hub as a service, and return once it answers, so that what
 /// the user runs next finds it.
 fn start_service() -> anyhow::Result<()> {
-    service::start()?;
+    service::HUB.start()?;
     let root = root();
     let started = Instant::now();
     while !answers(&root) {
         if started.elapsed() > START_TIME {
-            return Err(guided("the hub did not start", SERVICE_LOG));
+            return Err(guided(
+                "the hub did not start",
+                format!("For more information, {}.", service_log()),
+            ));
         }
         thread::sleep(Duration::from_millis(100));
     }
     Ok(())
 }
 
-/// Where to look for why a hub that runs as a service failed.
-#[cfg(target_os = "linux")]
-const SERVICE_LOG: &str = "Use 'journalctl --user -u gage-hub' to see why.";
-#[cfg(not(target_os = "linux"))]
-const SERVICE_LOG: &str = "See hub/run/hub.log in the Gage home for why.";
+/// Where to look for what a hub that runs as a service logged, as what
+/// follows `For more information,` or `Otherwise`.
+#[cfg(target_os = "macos")]
+fn service_log() -> String {
+    format!("see {}", log_path().display())
+}
+
+/// systemd keeps what the service logs.
+#[cfg(not(target_os = "macos"))]
+fn service_log() -> String {
+    "run 'journalctl --user -u gage-hub'".to_string()
+}
+
+/// Whether the hub of this computer is installed as a service that runs a
+/// connector, so that no other is to be installed beside it.
+pub fn copies_as_service() -> anyhow::Result<bool> {
+    let config = Config::load(&config::path())?;
+    Ok(config.hub.connector && service_state()? != State::NotInstalled)
+}
 
 /// Start the service that is installed, as after it was stopped.
 fn start_installed(args: &StartArgs) -> anyhow::Result<()> {
@@ -352,7 +514,7 @@ fn start_installed(args: &StartArgs) -> anyhow::Result<()> {
     }
     check_installed()?;
     let root = root();
-    if service::state()? == State::Running {
+    if service::HUB.state()? == State::Running {
         if args.listen.is_some_and(|asked| asked != listening(&root)) {
             return Err(guided(
                 "the hub is running at another address",
@@ -374,9 +536,23 @@ fn start_installed(args: &StartArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn restart() -> anyhow::Result<()> {
+    // Before it is stopped, so that what cannot start goes on running.
+    check_installed()?;
+    let root = root();
+    if service::HUB.state()? == State::Running {
+        service::HUB.stop()?;
+    } else if answers(&root) {
+        return Err(in_terminal());
+    }
+    start_service()?;
+    println!("Hub is restarted");
+    Ok(())
+}
+
 fn stop() -> anyhow::Result<()> {
     if service_state()? == State::Running {
-        service::stop()?;
+        service::HUB.stop()?;
         println!("Hub is stopped");
         return Ok(());
     }
@@ -390,27 +566,20 @@ fn stop() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What a connector in a hub that runs as a service shows: only what goes
-/// wrong, which the service manager keeps.
-struct Quiet;
-
-impl Shows for Quiet {
-    fn copied(&self, _: &str) {}
-
-    fn note(&self, line: &str) {
-        eprintln!("{line}");
-    }
-
-    fn caught_up(&self, _: usize) {}
-}
-
 fn start(args: &StartArgs, version: &str) -> anyhow::Result<()> {
+    check_not_joined()?;
     if !args.foreground && !args.service {
         return start_installed(args);
     }
     // The hub copies the sessions of its computer only when it is asked to.
     let config = Config::load(&config::path())?;
-    let has_connector = connector_asked(&config, args.connector, args.no_connector, &args.from)?;
+    let has_connector = connector_asked(
+        &config,
+        args.connector,
+        args.no_connector,
+        &args.from,
+        "starting",
+    )?;
     let root = root();
     if args.service {
         gage_hub::log_as_service();
@@ -497,7 +666,7 @@ fn copy(url: &str, version: &str, since: Option<SystemTime>, is_service: bool) {
             println!("Connector is running in the hub");
             Arc::new(Terminal)
         };
-        gage_connector::run::run(&client, &credential.token, version, since, screen)
+        gage_connector::run::run(&client, &credential.token, version, since, screen, true)
     };
     if let Err(e) = copied() {
         eprintln!("gage: the hub runs no connector");
@@ -536,8 +705,17 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 /// What the hub at `address` says of itself to who sends `token`, or why it
 /// did not. A hub that does not take the token answers with the status 401.
 fn ask(address: SocketAddr, token: Option<&str>) -> Result<Status, ureq::Error> {
+    ask_within(address, token, TIMEOUT)
+}
+
+/// As [`ask`], with as long as `timeout` for the answer.
+fn ask_within(
+    address: SocketAddr,
+    token: Option<&str>,
+    timeout: Duration,
+) -> Result<Status, ureq::Error> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
+        .timeout_global(Some(timeout))
         .build()
         .into();
     let request = agent.get(format!("http://{address}/v1/status"));
@@ -548,7 +726,83 @@ fn ask(address: SocketAddr, token: Option<&str>) -> Result<Status, ureq::Error> 
     request.call()?.body_mut().read_json()
 }
 
+/// How long a hub on another computer has to answer, which is first
+/// dialed.
+const JOINED_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Show how the hub that this computer `joined` stands, which runs on
+/// another computer.
+fn report_joined(joined: &link::Joined) -> anyhow::Result<Report> {
+    let row = |label: &str, value: String| StatusRow {
+        label: label.to_string(),
+        value,
+        tone: None,
+        fix: None,
+    };
+    // The hub is reached through the pipe, which this program has for as
+    // long as it runs when no connector does.
+    link::start(false)?;
+    let url = joined.url();
+    let credential = cmd_auth::load()?.filter(|credential| credential.server == url);
+    let token = credential
+        .as_ref()
+        .map(|credential| credential.token.as_str());
+    let hub = |value: &str, level| StatusRow {
+        tone: Some(tone(level)),
+        ..row("Hub", value.to_string())
+    };
+    let id = row("Joined", short(&joined.hub.id).to_string());
+    let address = row("Address", url.clone());
+    let (title, level, rows) = match ask_within(joined.address(), token, JOINED_TIMEOUT) {
+        Ok(status) => {
+            let rows = vec![
+                hub("Running on another computer", Level::Ok),
+                id,
+                address,
+                row("Sessions", status.sessions.to_string()),
+                row("Version", status.version),
+            ];
+            ("Hub is running without issues", Level::Ok, rows)
+        }
+        // The hub answers, and no longer has this computer.
+        Err(ureq::Error::StatusCode(401)) => {
+            let fix = "Run 'gage hub invite' on the hub computer, and the command it shows here";
+            let rows = vec![
+                hub("Removed this computer", Level::Problem),
+                id,
+                address,
+                row("To fix", fix.to_string()),
+            ];
+            ("Hub has a problem", Level::Problem, rows)
+        }
+        Err(_) => {
+            let fix = "Check that the hub is running and that this computer can reach it";
+            let rows = vec![
+                hub("Does not answer", Level::Problem),
+                id,
+                address,
+                row("To fix", fix.to_string()),
+            ];
+            ("Hub has a problem", Level::Problem, rows)
+        }
+    };
+    Ok(Report {
+        title: title.to_string(),
+        level,
+        lines: rows.into_iter().map(StatusLine::Row).collect(),
+    })
+}
+
 fn status() -> Result<(), CliError> {
+    report()?.print()
+}
+
+/// How the hub that this computer uses stands: its own, or the one on
+/// another computer that it joined.
+pub fn report() -> anyhow::Result<Report> {
+    if let Some(joined) = link::Joined::load().context("reading the hub that was joined")? {
+        return report_joined(&joined);
+    }
     let root = root();
     let address = listening(&root);
     let row = |label: &str, value: String| StatusRow {
@@ -584,7 +838,23 @@ fn status() -> Result<(), CliError> {
         Ok(State::Stopped | State::Running) => "gage hub start",
         _ => FOREGROUND,
     };
-    let (title, level, rows) = match ask(address, token) {
+    // A hub of another Gage home, as of another user, can answer at the
+    // same address, and is not this one: a hub that never ran has no
+    // directory.
+    let asked = if root.is_dir() {
+        ask(address, token).map_err(Some)
+    } else {
+        Err(None)
+    };
+    let (title, level, rows) = match asked {
+        Err(None) => {
+            let hub = StatusRow {
+                tone: Some(tone(Level::Problem)),
+                fix: Some(start.to_string()),
+                ..row("Hub", "None on this computer".to_string())
+            };
+            ("Hub has a problem", Level::Problem, vec![hub, service])
+        }
         Ok(status) => {
             let hub = StatusRow {
                 tone: Some(tone(Level::Ok)),
@@ -601,7 +871,7 @@ fn status() -> Result<(), CliError> {
             ("Hub is running without issues", Level::Ok, rows)
         }
         // A hub runs there, and this computer has no token that it takes.
-        Err(ureq::Error::StatusCode(401)) => {
+        Err(Some(ureq::Error::StatusCode(401))) => {
             let hub = StatusRow {
                 tone: Some(tone(Level::Problem)),
                 ..row("Hub", "Refuses the token of this computer".to_string())
@@ -610,7 +880,7 @@ fn status() -> Result<(), CliError> {
             let rows = vec![hub, service, row("Address", url), row("To fix", fix)];
             ("Hub has a problem", Level::Problem, rows)
         }
-        Err(e) => {
+        Err(Some(e)) => {
             // Nothing listens there, or what does is not a hub.
             let is_another = !matches!(e, ureq::Error::Io(_) | ureq::Error::ConnectionFailed);
             let fix = if is_another {
@@ -630,13 +900,11 @@ fn status() -> Result<(), CliError> {
             ("Hub has a problem", Level::Problem, rows)
         }
     };
-    let lines = rows.into_iter().map(StatusLine::Row).collect();
-    println!("{}", status_table(title, lines, tone(level)));
-    if level == Level::Problem {
-        Err(CliError::exit(1))
-    } else {
-        Ok(())
-    }
+    Ok(Report {
+        title: title.to_string(),
+        level,
+        lines: rows.into_iter().map(StatusLine::Row).collect(),
+    })
 }
 
 #[cfg(test)]
@@ -648,7 +916,7 @@ mod tests {
         let mut config = Config::default();
         let none = FromArgs::default();
         let asked = |config: &Config, connector, no_connector| {
-            connector_asked(config, connector, no_connector, &none).unwrap()
+            connector_asked(config, connector, no_connector, &none, "starting").unwrap()
         };
         assert!(!asked(&config, false, false));
         assert!(asked(&config, true, false));
@@ -661,10 +929,17 @@ mod tests {
     fn which_sessions_to_copy_is_only_for_a_hub_with_a_connector() {
         let new = FromArgs::new_only();
         let mut config = Config::default();
-        assert!(connector_asked(&config, false, false, &new).is_err());
-        assert!(connector_asked(&config, true, false, &new).unwrap());
+        let asked = |config: &Config, connector, no_connector| {
+            connector_asked(config, connector, no_connector, &new, "installing")
+        };
+        let refused = asked(&config, false, false).unwrap_err().to_string();
+        assert_eq!(
+            refused,
+            "--new and --days require --connector when installing a hub"
+        );
+        assert!(asked(&config, true, false).unwrap());
         config.hub.connector = true;
-        assert!(connector_asked(&config, false, false, &new).unwrap());
-        assert!(connector_asked(&config, false, true, &new).is_err());
+        assert!(asked(&config, false, false).unwrap());
+        assert!(asked(&config, false, true).is_err());
     }
 }

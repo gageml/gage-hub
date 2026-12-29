@@ -30,7 +30,9 @@ export default defineConfig({
           text: "Commands",
           items: [
             { text: "gage init", link: "/commands/init" },
+            { text: "gage status", link: "/commands/status" },
             { text: "gage hub", link: "/commands/hub" },
+            { text: "gage join, leave", link: "/commands/join" },
             { text: "gage session", link: "/commands/session" },
             { text: "gage source", link: "/commands/source" },
             { text: "gage query", link: "/commands/query" },

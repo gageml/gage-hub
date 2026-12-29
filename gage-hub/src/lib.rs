@@ -22,7 +22,12 @@
 //! run/       what is so only while the hub runs
 //! ```
 //!
-//! `config`, `data`, and `cache` are used so far.
+//! A connector on the computer of the hub reaches it at a local address. One
+//! on another computer reaches it by the hub's key (see `gage-net`), once
+//! that computer joined with a ticket. A ticket is good once, and for a few
+//! minutes. What the hub keeps for this is in [`net`].
+
+pub mod net;
 
 use std::fs::{self, DirBuilder};
 use std::io;
@@ -33,13 +38,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::routing::get;
+use axum::routing::{delete, get};
 use axum::{Json, Router, middleware};
 use gage_query::{Engine, SQLITE_HEAP_BYTES, limit_sqlite_heap, spawn_indexer};
 use gage_store::{Origin, Store};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Runtime;
-use tracing::info;
+use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 /// The port that a hub listens on when it is told none.
@@ -116,6 +121,9 @@ fn log(default: &str) {
 /// failed.
 const INDEX_RETRY: Duration = Duration::from_secs(30);
 
+/// How long the hub takes to tell the computers that joined that it ends.
+const CLOSE_TIME: Duration = Duration::from_secs(3);
+
 pub struct Hub {
     root: PathBuf,
     version: String,
@@ -175,19 +183,165 @@ impl Hub {
             .nest_service("/mcp", gage_mcp::service(Arc::clone(&self.engine)))
     }
 
-    /// Answer at `listener` until the program is interrupted.
+    /// Answer until the program is interrupted. What runs on this computer
+    /// is answered at `listener`, and the computers that joined at the UDP
+    /// port of the same number, while there are any or one is invited.
     pub fn serve(&self, listener: TcpListener) -> io::Result<()> {
         // What tokio listens at does not block.
         listener.set_nonblocking(true)?;
         spawn_indexer(Arc::clone(&self.engine), INDEX_RETRY);
         let router = self.router();
+        let others = Others {
+            key: net::key(&self.root)?,
+            root: self.root.clone(),
+            service: self.router(),
+            store: Arc::clone(&self.store),
+        };
+        // What a hub that ran before said of where it listens is not so now.
+        net::forget_listening(&self.root)?;
         Runtime::new()?.block_on(async move {
             let listener = tokio::net::TcpListener::from_std(listener)?;
-            info!(address = %listener.local_addr()?, "listening");
-            axum::serve(listener, router)
+            let address = listener.local_addr()?;
+            info!(%address, "listening");
+            let (end, ended) = tokio::sync::oneshot::channel::<()>();
+            let others = tokio::spawn(others.serve(address.port(), ended));
+            let served = axum::serve(listener, router)
                 .with_graceful_shutdown(interrupted())
-                .await
+                .await;
+            // The computers that joined are told that the hub is gone.
+            let _told: Result<(), ()> = end.send(());
+            drop(tokio::time::timeout(CLOSE_TIME, others).await);
+            served
         })
+    }
+}
+
+/// How often a hub looks whether it has a use for other computers.
+const OTHERS_LOOK: Duration = Duration::from_millis(500);
+
+/// How many looks in a row have to find no use for other computers before
+/// the hub listens for them no longer.
+const OTHERS_GRACE: u32 = 4;
+
+/// What a hub needs to be reached by other computers.
+struct Others {
+    key: gage_net::Key,
+    root: PathBuf,
+    service: Router,
+    store: Arc<Store>,
+}
+
+impl Others {
+    /// Be reachable by other computers at the UDP `port` while the hub has
+    /// a use for that (see [`net::has_others`]), until `ended` is done. A
+    /// hub of one computer listens only for what runs on it.
+    async fn serve(self, port: u16, ended: tokio::sync::oneshot::Receiver<()>) {
+        tokio::pin!(ended);
+        // The end of what listens, and what it runs as, while it does.
+        let mut open: Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::task::JoinHandle<()>,
+        )> = None;
+        // Whether it could not listen, so that it is not tried each time.
+        let mut has_failed = false;
+        // How many times in a row there was no use for it. A computer that
+        // joins is for a moment neither invited nor joined.
+        let mut unwanted = 0;
+        loop {
+            unwanted = if net::has_others(&self.root) {
+                0
+            } else {
+                unwanted + 1
+            };
+            let is_wanted = unwanted < OTHERS_GRACE;
+            if open.as_ref().is_some_and(|(_, task)| task.is_finished()) {
+                open = None;
+                has_failed = true;
+            }
+            match (is_wanted, open.take()) {
+                (true, None) if !has_failed => open = Some(self.open(port)),
+                (false, Some(listening)) => self.close(listening).await,
+                (is_wanted, listening) => {
+                    has_failed &= is_wanted;
+                    open = listening;
+                }
+            }
+            tokio::select! {
+                () = tokio::time::sleep(OTHERS_LOOK) => {}
+                _ = &mut ended => break,
+            }
+        }
+        if let Some(listening) = open {
+            self.close(listening).await;
+        }
+    }
+
+    /// Start to listen for other computers at the UDP `port`.
+    fn open(
+        &self,
+        port: u16,
+    ) -> (
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let admission = Arc::new(net::Admitted::new(&self.root, Arc::clone(&self.store)));
+        // A computer that joined can also ask to be one no longer.
+        let leave = Router::new()
+            .route(net::LEAVE, delete(net::leave))
+            .with_state(Arc::clone(&admission));
+        let service = self
+            .service
+            .clone()
+            .merge(leave)
+            .layer(middleware::from_fn_with_state(
+                Arc::clone(&admission),
+                net::of_its_site,
+            ));
+        let root = self.root.clone();
+        let listening = move |addr: gage_net::HubAddr| {
+            info!(
+                id = addr.id,
+                "listening for joined computers at {:?}", addr.addrs
+            );
+            if let Err(e) = net::keep_listening(&root, &addr) {
+                warn!("hub address not saved; tickets unavailable: {e}");
+            }
+        };
+        let (end, ended) = tokio::sync::oneshot::channel::<()>();
+        let served = gage_net::serve(
+            self.key.clone(),
+            port,
+            None,
+            service,
+            admission,
+            listening,
+            |_| {},
+            // It ends when it is told to, or when nothing can tell it.
+            async move { drop(ended.await) },
+        );
+        // A hub that other computers cannot reach still serves its own.
+        let task = tokio::spawn(async move {
+            if let Err(e) = served.await {
+                warn!("not listening for joined computers: {e}");
+            }
+        });
+        (end, task)
+    }
+
+    /// Listen for other computers no longer.
+    async fn close(
+        &self,
+        (end, task): (
+            tokio::sync::oneshot::Sender<()>,
+            tokio::task::JoinHandle<()>,
+        ),
+    ) {
+        let _told: Result<(), ()> = end.send(());
+        drop(tokio::time::timeout(CLOSE_TIME, task).await);
+        if let Err(e) = net::forget_listening(&self.root) {
+            warn!("hub address not forgotten: {e}");
+        }
+        info!("no longer listening for joined computers");
     }
 }
 

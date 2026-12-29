@@ -11,14 +11,33 @@ use service_manager::{
 
 use super::{State, variables};
 
-/// systemd knows the service by the last two parts of this name, as
-/// `gage-hub.service`.
-const LABEL: &str = "io.gage.hub";
+/// A service of this program.
+pub struct Unit {
+    /// systemd knows the service by the last two parts of this name, as
+    /// `gage-hub.service`.
+    label: &'static str,
+    description: &'static str,
+    /// What the program is run with.
+    arguments: &'static str,
+    /// Whether it gives way to what else the computer does.
+    is_nice: bool,
+}
 
-const DESCRIPTION: &str = "Keep coding agent sessions and answer queries of them";
+/// The connector, which copies in the background and so gives way.
+pub const CONNECTOR: Unit = Unit {
+    label: "io.gage.connector",
+    description: "Copy coding agent sessions to Gage",
+    arguments: "connector start --service",
+    is_nice: true,
+};
 
-/// What the program is run with.
-const ARGUMENTS: &str = "hub start --service";
+/// The hub, which answers agents and so does not give way.
+pub const HUB: Unit = Unit {
+    label: "io.gage.hub",
+    description: "Keep coding agent sessions and answer queries of them",
+    arguments: "hub start --service",
+    is_nice: false,
+};
 
 /// Whether this user has a service manager that runs. A container often has
 /// none.
@@ -32,110 +51,125 @@ pub fn is_available() -> bool {
         .is_ok_and(|status| status.success())
 }
 
-pub fn state() -> anyhow::Result<State> {
-    let status = manager()?
-        .status(ServiceStatusCtx { label: label()? })
-        .context("asking for the state of the service")?;
-    Ok(match status {
-        ServiceStatus::NotInstalled => State::NotInstalled,
-        ServiceStatus::Stopped(_) => State::Stopped,
-        ServiceStatus::Running => State::Running,
-    })
-}
-
-pub fn program() -> anyhow::Result<Option<PathBuf>> {
-    let unit = format!("{}.service", label()?.to_script_name());
-    let output = Command::new("systemctl")
-        .args([
-            "--user",
-            "show",
-            &unit,
-            "--property",
-            "ExecStart",
-            "--value",
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .context("asking systemd what the service runs")?;
-    Ok(program_in(&String::from_utf8_lossy(&output.stdout)))
-}
-
-pub fn install(program: &Path) -> anyhow::Result<()> {
-    let variables = variables();
-    let program = program
-        .to_str()
-        .with_context(|| format!("{} is not UTF-8", program.display()))?;
-    manager()?
-        .install(ServiceInstallCtx {
-            label: label()?,
-            program: PathBuf::from(program),
-            args: Vec::new(),
-            contents: Some(unit(program, &variables)),
-            username: None,
-            working_directory: None,
-            environment: None,
-            autostart: true,
-            restart_policy: RestartPolicy::default(),
+impl Unit {
+    pub fn state(&self) -> anyhow::Result<State> {
+        let status = manager()?
+            .status(ServiceStatusCtx {
+                label: self.label()?,
+            })
+            .context("asking for the state of the service")?;
+        Ok(match status {
+            ServiceStatus::NotInstalled => State::NotInstalled,
+            ServiceStatus::Stopped(_) => State::Stopped,
+            ServiceStatus::Running => State::Running,
         })
-        .context("installing the service")?;
-    if state()? == State::Running {
-        stop()?;
     }
-    Ok(())
-}
 
-pub fn start() -> anyhow::Result<()> {
-    manager()?
-        .start(ServiceStartCtx { label: label()? })
-        .context("starting the service")
-}
-
-pub fn stop() -> anyhow::Result<()> {
-    manager()?
-        .stop(ServiceStopCtx { label: label()? })
-        .context("stopping the service")
-}
-
-pub fn uninstall() -> anyhow::Result<bool> {
-    let state = state()?;
-    if state == State::NotInstalled {
-        return Ok(false);
+    pub fn program(&self) -> anyhow::Result<Option<PathBuf>> {
+        let unit = format!("{}.service", self.label()?.to_script_name());
+        let output = Command::new("systemctl")
+            .args([
+                "--user",
+                "show",
+                &unit,
+                "--property",
+                "ExecStart",
+                "--value",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .context("asking systemd what the service runs")?;
+        Ok(program_in(&String::from_utf8_lossy(&output.stdout)))
     }
-    if state == State::Running {
-        stop()?;
+
+    pub fn install(&self, program: &Path) -> anyhow::Result<()> {
+        let variables = variables();
+        let program = program
+            .to_str()
+            .with_context(|| format!("{} is not UTF-8", program.display()))?;
+        manager()?
+            .install(ServiceInstallCtx {
+                label: self.label()?,
+                program: PathBuf::from(program),
+                args: Vec::new(),
+                contents: Some(self.unit(program, &variables)),
+                username: None,
+                working_directory: None,
+                environment: None,
+                autostart: true,
+                restart_policy: RestartPolicy::default(),
+            })
+            .context("installing the service")?;
+        if self.state()? == State::Running {
+            self.stop()?;
+        }
+        Ok(())
     }
-    manager()?
-        .uninstall(ServiceUninstallCtx { label: label()? })
-        .context("removing the service")?;
-    Ok(true)
-}
 
-fn label() -> anyhow::Result<ServiceLabel> {
-    LABEL.parse().map_err(|e| anyhow!("{LABEL}: {e}"))
-}
+    pub fn start(&self) -> anyhow::Result<()> {
+        manager()?
+            .start(ServiceStartCtx {
+                label: self.label()?,
+            })
+            .context("starting the service")
+    }
 
-/// The systemd unit. The hub answers agents, so it is not made to give way
-/// to what else the computer does.
-fn unit(program: &str, variables: &[(&str, String)]) -> String {
-    let environment: String = variables
-        .iter()
-        .map(|(name, value)| format!("Environment={}\n", unit_quote(&format!("{name}={value}"))))
-        .collect();
-    // systemd replaces $NAME in a command, and $$ stands for a dollar sign.
-    let program = unit_quote(program).replace('$', "$$");
-    format!(
-        "[Unit]\n\
-         Description={DESCRIPTION}\n\
-         \n\
-         [Service]\n\
-         ExecStart={program} {ARGUMENTS}\n\
-         {environment}\
-         Restart=on-failure\n\
-         RestartSec=10\n\
-         \n\
-         [Install]\n\
-         WantedBy=default.target\n"
-    )
+    pub fn stop(&self) -> anyhow::Result<()> {
+        manager()?
+            .stop(ServiceStopCtx {
+                label: self.label()?,
+            })
+            .context("stopping the service")
+    }
+
+    pub fn uninstall(&self) -> anyhow::Result<bool> {
+        let state = self.state()?;
+        if state == State::NotInstalled {
+            return Ok(false);
+        }
+        if state == State::Running {
+            self.stop()?;
+        }
+        manager()?
+            .uninstall(ServiceUninstallCtx {
+                label: self.label()?,
+            })
+            .context("removing the service")?;
+        Ok(true)
+    }
+
+    fn label(&self) -> anyhow::Result<ServiceLabel> {
+        let label = self.label;
+        label.parse().map_err(|e| anyhow!("{label}: {e}"))
+    }
+
+    /// The systemd unit.
+    fn unit(&self, program: &str, variables: &[(&str, String)]) -> String {
+        let environment: String = variables
+            .iter()
+            .map(|(name, value)| {
+                format!("Environment={}\n", unit_quote(&format!("{name}={value}")))
+            })
+            .collect();
+        // systemd replaces $NAME in a command, and $$ stands for a dollar sign.
+        let program = unit_quote(program).replace('$', "$$");
+        let (description, arguments) = (self.description, self.arguments);
+        let nice = if self.is_nice { "Nice=10\n" } else { "" };
+        format!(
+            "[Unit]\n\
+             Description={description}\n\
+             \n\
+             [Service]\n\
+             ExecStart={program} {arguments}\n\
+             {environment}\
+             Restart=on-failure\n\
+             RestartSec=10\n\
+             {nice}\
+             \n\
+             [Install]\n\
+             WantedBy=default.target\n"
+        )
+    }
 }
 
 /// The program in what systemd shows of `ExecStart`, which is
@@ -169,7 +203,7 @@ mod tests {
 
     #[test]
     fn a_unit_keeps_what_systemd_would_replace() {
-        let unit = unit(
+        let unit = HUB.unit(
             r#"/home/a b/100%$x"\gage"#,
             &[("GAGE_HOME", "/srv/50% off".to_string())],
         );
@@ -188,7 +222,21 @@ mod tests {
     }
 
     #[test]
+    fn the_hub_does_not_give_way_and_the_connector_does() {
+        let unit = HUB.unit("/bin/gage", &[]);
+        let start = r#"ExecStart="/bin/gage" hub start --service"#;
+        assert!(unit.lines().any(|line| line == start), "{unit}");
+        assert!(!unit.contains("Nice="), "{unit}");
+        let unit = CONNECTOR.unit("/bin/gage", &[]);
+        let start = r#"ExecStart="/bin/gage" connector start --service"#;
+        assert!(unit.lines().any(|line| line == start), "{unit}");
+        assert!(unit.contains("Nice=10\n"), "{unit}");
+    }
+
+    #[test]
     fn systemd_knows_the_service_by_its_name() {
-        assert_eq!(label().unwrap().to_script_name(), "gage-hub");
+        let name = |unit: &Unit| unit.label().unwrap().to_script_name();
+        assert_eq!(name(&CONNECTOR), "gage-connector");
+        assert_eq!(name(&HUB), "gage-hub");
     }
 }

@@ -8,13 +8,84 @@ A connector does what [`gage session push`](session) does, and keeps doing it.
 It sends what the hub is missing, then watches your agents' session folders and
 sends each change.
 
+You can run the connector in a terminal with
+`gage connector start --foreground`, or install it as a service that starts each
+time you log in.
+
+On the computer that runs the hub, you don't need a separate connector. The hub
+can run one. See [`gage hub install --connector`](hub). The connector service is
+for a computer that [joined](join) a hub on another computer.
+
+## `gage connector install`
+
+Install the connector as a service.
+
+```shell
+gage connector install [--new | --days <N>] [--yes]
+```
+
+The service runs for your user, in the background, from each login on. Gage uses
+systemd on Linux and launchd on macOS. Windows is not supported yet.
+
+Installing does not start the connector. Run `gage connector start` next.
+
+```text
+Connector is installed. Use 'gage connector start' to start it.
+```
+
+| Option             | What it does                                |
+| ------------------ | ------------------------------------------- |
+| `--new`            | Only send sessions that change from now on  |
+| `-d`, `--days <N>` | Only send the last N days, and what changes |
+| `-y`, `--yes`      | Skip the confirmation                       |
+| `-h`, `--help`     | Show help                                   |
+
+A service starts the connector with no options. So `--new` and `--days` set
+`connect.since` in `~/.gage/config.toml` to a fixed time. With `--new` that is
+the time of the install. Without these options the config stays as it is.
+
+If the hub of this computer is installed to run a connector, the command says
+so. Only one connector can run.
+
+On Linux, the connector stops when you log out unless your user lingers.
+`gage connector install` tells you when this applies. To keep it running, run
+this once:
+
+```shell
+loginctl enable-linger
+```
+
+A connector that runs as a service writes only what goes wrong: to the journal
+on Linux (`journalctl --user -u gage-connector`), and to
+`~/.gage/connector/run/connector.log` on macOS.
+
+## `gage connector uninstall`
+
+Remove the service.
+
+```shell
+gage connector uninstall [--yes]
+```
+
+A connector that runs as a service is stopped.
+
 ## `gage connector start`
 
 Start the connector.
 
 ```shell
-gage connector start --foreground
+gage connector start
+gage connector start --foreground [--new | --days <N>]
 ```
+
+Without `--foreground`, the command starts the service that
+`gage connector install` installed.
+
+```text
+Connector is running
+```
+
+With `--foreground`, the connector runs in the terminal:
 
 ```text
 Connector is running. It copies to http://127.0.0.1:7433
@@ -40,9 +111,12 @@ You can also run the connector inside the hub. See
 
 | Option               | What it does                                                         |
 | -------------------- | -------------------------------------------------------------------- |
-| `-f`, `--foreground` | Run in this terminal. The connector cannot run in the background yet |
-| `--new`              | Only send sessions that change from now on                           |
+| `-f`, `--foreground` | Run in this terminal                                                  |
+| `--new`              | Only send sessions that change from now on                            |
 | `-d`, `--days <N>`   | Only send sessions changed in the last N days, and what changes after |
+
+`--new` and `--days` are for `--foreground`. A connector that runs as a service
+takes them from the config, as `gage connector install` saved them.
 
 ### Which sessions it sends
 
@@ -67,6 +141,28 @@ gage connector start --foreground --days 7
 
 If your config names the sources to send, the connector sends only those.
 
+## `gage connector stop`
+
+Stop the connector that runs as a service.
+
+```shell
+gage connector stop
+```
+
+The connector stays stopped until you run `gage connector start` or log in
+again. To stop a connector that runs in a terminal, press Ctrl+C there.
+
+## `gage connector restart`
+
+Stop the service and start it again.
+
+```shell
+gage connector restart
+```
+
+The connector reads `~/.gage/config.toml` when it starts. Restart it after you
+change a setting. A connector that is stopped is started.
+
 ## `gage connector status`
 
 Show whether the connector is running and what it's doing.
@@ -80,6 +176,7 @@ gage connector status
 │   Connector is running without issues    │
 │                                          │
 │ ✓  Connector  Running                    │
+│    Service    Not installed              │
 │ ✓  Copying    Up to date (2542 sessions) │
 │    Hub        http://127.0.0.1:7433      │
 │    Site       ada@box                    │
@@ -97,6 +194,18 @@ The `Copying` row is one of:
 | Up to date              | The hub has everything                           |
 | The hub does not answer | The connector has something to send and can't    |
 | Failed                  | Something you have to fix. The row says what     |
+
+When the hub of this computer runs the connector, the title says
+`Connector (as hub) is running without issues` and the `Connector` row says
+`Running (as Hub)`. There is then no connector to start or stop besides the hub. See
+[`gage hub start --connector`](hub).
+
+The count in `Up to date` is the sessions that this connector sends. With `--new`
+or `--days`, that's only the sessions changed since then, so it can be far fewer
+than the hub has.
+
+The `Service` row says whether the connector is installed as a service: Not
+installed, Installed and stopped, or Installed and starts at login.
 
 The command ends with 1 when the connector isn't running or can't copy.
 

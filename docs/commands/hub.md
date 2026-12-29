@@ -99,8 +99,9 @@ Hub is running at http://127.0.0.1:7433
 Press Ctrl+C to stop it
 ```
 
-The hub accepts requests only from this computer, and only with a token. It
-issues the token to this computer when it starts. See
+The hub accepts requests from this computer, and from computers that joined it
+with [`gage hub invite`](#gage-hub-invite). Each needs a token. The hub issues
+one to this computer when it starts. See
 [Authentication](../topics/authentication).
 
 When the hub runs in the foreground you can see its logged output. A hub that
@@ -198,6 +199,115 @@ Hub is stopped
 The hub stays stopped until you run `gage hub start` or log in again. To stop a
 hub that runs in a terminal, press Ctrl+C there.
 
+## `gage hub restart`
+
+Stop the service and start it again.
+
+```shell
+gage hub restart
+```
+
+```text
+Hub is restarted
+```
+
+The hub reads `~/.gage/config.toml` when it starts. Restart it after you change
+a setting. A hub that is stopped is started.
+
+## `gage hub invite`
+
+Invite another computer to use this hub.
+
+```shell
+gage hub invite [--address <ADDR:PORT>]
+```
+
+The hub has to be running. The command shows a `gage join` command with a ticket
+in it, and waits:
+
+```text
+┌  Invite a computer
+│
+●  Run this command on the other computer within 10 minutes:
+│
+│  gage join gage-eyJodWIiOnsiaWQiOiJjOTUyYTAxNDRiNTNjYzc2…
+│
+◒  Waiting for the computer to join
+```
+
+Copy the whole `gage join` line and run it on the other computer. See
+[`gage join`](join). When that computer joins, the command says so and ends:
+
+```text
+└  ada@laptop joined hub
+```
+
+The command is good once, and for ten minutes. Press Ctrl+C to stop waiting. The
+command you copied is valid until it is used or expires.
+
+When the output is not a terminal, `gage hub invite` prints the `gage join`
+command alone and does not wait.
+
+The other computer reaches the hub at the addresses of this computer, on the UDP
+port with the same number as the hub's address. That is 7433 unless you changed
+it with `--listen`. The ticket carries the addresses and the port, so you don't
+have to know them.
+
+The hub opens that port when you run `gage hub invite`. It keeps it open while
+an invite is good or a computer has joined, and closes it when neither is so. A
+hub that no other computer uses listens only on `127.0.0.1`.
+
+If the other computer reaches this one at a different
+address, as through a forwarded port, name it:
+
+```shell
+gage hub invite --address 203.0.113.5:7433
+```
+
+| Option                  | What it does                                                            |
+| ----------------------- | ----------------------------------------------------------------------- |
+| `--address <ADDR:PORT>` | Where the other computer reaches the hub. Give it once for each address |
+| `-h`, `--help`          | Show help                                                               |
+
+## `gage hub sites`
+
+List the computers that joined this hub.
+
+```shell
+gage hub sites
+```
+
+```text
+╭────────────┬────────────┬──────────────────────────────────────╮
+│ Name       │ Key        │ Site                                 │
+├────────────┼────────────┼──────────────────────────────────────┤
+│ ada@laptop │ 5dddae91b9 │ 9ac018ad-a0e8-4020-8224-aa450c70bc02 │
+╰────────────┴────────────┴──────────────────────────────────────╯
+```
+
+Use this to confirm that a computer joined. The computer of the hub itself is
+not in the list.
+
+## `gage hub remove`
+
+Remove a computer that joined.
+
+```shell
+gage hub remove <KEY>
+```
+
+`<KEY>` is the start of the computer's key, as `gage hub sites` shows it.
+
+```text
+Removed ada@laptop (5dddae91b9)
+```
+
+The hub stops answering that computer, and the token it issued to that computer
+stops working. The sessions it sent stay on the hub. To add it again, run
+`gage hub invite`.
+
+A computer can also remove itself with [`gage leave`](join).
+
 ## `gage hub status`
 
 Show whether the hub runs, where, and whether it is installed as a service.
@@ -246,3 +356,34 @@ The Service row is one of:
 
 When the service is installed, the fix that the command shows is
 `gage hub start`.
+
+On a computer that never ran a hub, the Hub row says "None on this computer".
+That's so also when a hub of another user account answers on the same port.
+
+### On a computer that joined a hub
+
+When this computer [joined](join) a hub on another computer, the command shows
+that hub. It asks the hub through the encrypted link.
+
+```text
+╭──────────────────────────────────────────╮
+│      Hub is running without issues       │
+│                                          │
+│ ✓  Hub       Running on another computer │
+│    Joined    74712e1519                  │
+│    Address   http://127.0.0.1:46441      │
+│    Sessions  2561                        │
+│    Version   0.6.0                       │
+╰──────────────────────────────────────────╯
+```
+
+`Joined` is the start of the hub's id. `Address` is where this computer has the
+hub: a local address that carries each request to it.
+
+The Hub row is one of:
+
+| Hub                         | What it means                                               |
+| --------------------------- | ----------------------------------------------------------- |
+| Running on another computer | The hub answers                                             |
+| Removed this computer       | The hub answers, and no longer has this computer. Join again |
+| Does not answer             | The hub is stopped, or this computer can't reach it         |

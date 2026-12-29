@@ -108,6 +108,22 @@ where
     handle_result(f())
 }
 
+/// `text` as a dialog shows it: as a sentence. An error is written to follow
+/// the name of its command on one line, so it starts small and has no
+/// period, which is not how a dialog reads. What starts with other than a
+/// letter, as an option does, starts as it is.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut said: String = match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => return String::new(),
+    };
+    if !said.ends_with(['.', '!', '?', ':']) {
+        said.push('.');
+    }
+    said
+}
+
 /// The dialog prints its own outcome, so a failure exits without a
 /// message.
 fn handle_result(result: Result<DialogResult, DialogError>) -> Result<(), CliError> {
@@ -129,7 +145,7 @@ fn handle_result(result: Result<DialogResult, DialogError>) -> Result<(), CliErr
             Err(CliError::exit(1))
         }
         Err(DialogError::Other(e)) => {
-            let wrapped = wrap_text(&Term::stderr(), &format!("{e:#}"))
+            let wrapped = wrap_text(&Term::stderr(), &sentence(&format!("{e:#}")))
                 .lines()
                 .map(|l| style(l).red().to_string())
                 .collect::<Vec<_>>()
@@ -220,7 +236,7 @@ fn confirm_on(
 }
 
 /// The failure of a confirmation prompt opened without a terminal.
-pub const NOT_A_TERMINAL: &str = "stdin is not a terminal; pass --yes";
+pub const NOT_A_TERMINAL: &str = "stdin is not a terminal; include --yes to run this command";
 
 /// Wrap long text for dialog log lines. Width is capped at 79 columns
 /// regardless of terminal width, subject to a 40-column floor and the
@@ -248,5 +264,16 @@ mod tests {
             Err(DialogError::Failed(msg)) => assert_eq!(msg, NOT_A_TERMINAL),
             _ => panic!("expected the not-a-terminal failure"),
         }
+    }
+
+    #[test]
+    fn a_failure_reads_as_a_sentence_in_a_dialog() {
+        assert_eq!(sentence("the hub did not start"), "The hub did not start.");
+        assert_eq!(sentence("The hub did not start."), "The hub did not start.");
+        assert_eq!(
+            sentence("--new requires --connector"),
+            "--new requires --connector."
+        );
+        assert_eq!(sentence(""), "");
     }
 }

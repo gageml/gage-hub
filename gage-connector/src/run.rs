@@ -58,13 +58,15 @@ pub trait Shows: Send + Sync {
 ///
 /// A session that did not change since `since` is passed over until it
 /// does. With none, it is as the config says, which is every session unless
-/// it says otherwise.
+/// it says otherwise. `in_hub` is whether the hub of this computer runs the
+/// connector, which a status then says.
 pub fn run(
     client: &Client,
     token: &str,
     version: &str,
     since: Option<SystemTime>,
     screen: Arc<dyn Shows>,
+    in_hub: bool,
 ) -> anyhow::Result<()> {
     let Some(_lock) = lock(&lock_path())? else {
         return Err(guided(
@@ -76,7 +78,7 @@ pub fn run(
     let sources = sources_named(&config, &[])?;
     let site_name = config.site()?;
     let id = site::id().context("reading the id of this site")?;
-    let said = Activity::new(version, client.server(), &site_name);
+    let said = Activity::new(version, client.server(), &site_name, in_hub);
     said.save(Phase::Starting)?;
 
     // What changes in a source is heard of at once.

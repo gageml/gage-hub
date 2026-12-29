@@ -105,6 +105,23 @@ pub struct Store {
     site_names: Mutex<HashMap<(u64, String), String>>,
 }
 
+/// Where the hub whose files are under `root` keeps the tokens that it
+/// issued.
+fn issued(root: &Path) -> PathBuf {
+    root.join("secrets").join("issued")
+}
+
+/// What names `token` where a hub keeps it, which does not give the token.
+pub fn token_id(token: &str) -> String {
+    tokens::id_of(token)
+}
+
+/// Make the token that `id` names prove nothing from here on to the hub
+/// whose files are under `root`. A hub that runs takes it no longer.
+pub fn revoke_token(root: &Path, id: &str) -> io::Result<()> {
+    tokens::revoke_id(&issued(root), id)
+}
+
 impl Store {
     /// The store of the hub whose files are under `root`, which is created
     /// when missing. The sessions are under `data`, what is made from them
@@ -112,7 +129,7 @@ impl Store {
     /// `secrets`.
     pub fn open(root: &Path) -> io::Result<Self> {
         Ok(Self {
-            tokens: Tokens::open(root.join("secrets").join("issued"))?,
+            tokens: Tokens::open(issued(root))?,
             sessions: Sessions::new(&root.join("data"))?,
             cache: root.join("cache"),
             uploads: Arc::new(Semaphore::new(MAX_UPLOADS)),

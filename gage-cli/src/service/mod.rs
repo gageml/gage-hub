@@ -1,6 +1,13 @@
-//! The hub as a background service: the `hub start` command, kept running
-//! for this user alone by what the operating system has for that. It is
-//! systemd on Linux and launchd on macOS. Other systems have none yet.
+//! The background services: the `hub start` command and the `connector
+//! start` command, each kept running for this user alone by what the
+//! operating system has for that. It is systemd on Linux and launchd on
+//! macOS. Other systems have none yet.
+//!
+//! A unit is one of the two. Its `install` installs the service for a
+//! program, in place of an earlier one, to run from each login on. It is
+//! not started, and one that runs is stopped, since it is the program as it
+//! was before. Its `stop` stops the service until the next login, and its
+//! `uninstall` stops and removes it and returns whether there was one.
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -8,7 +15,8 @@ mod linux;
 mod macos;
 
 use std::env;
-use std::path::{Path, PathBuf};
+
+use gage_connector::error::guided;
 
 #[cfg(target_os = "linux")]
 use linux as system;
@@ -44,40 +52,65 @@ fn variables() -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// Whether the hub can be kept running in the background here.
-pub fn is_available() -> bool {
-    system::is_available()
+pub use system::{CONNECTOR, HUB, is_available};
+
+/// The error of a system that cannot keep `what` running in the background,
+/// as `the hub`. `foreground` is the command that runs it in a terminal.
+///
+/// On Linux, a shell that was not started by a login does not say where
+/// the user's systemd is, as one of `su` does not. The system then has
+/// what is needed, and the shell does not find it.
+pub fn unavailable(what: &str, foreground: &str) -> anyhow::Error {
+    let is_lost = cfg!(target_os = "linux") && env::var_os("XDG_RUNTIME_DIR").is_none();
+    if is_lost {
+        return guided(
+            format!("this shell cannot use systemd to run {what} in the background"),
+            "To fix this, log in as this user (e.g. using 'ssh' or 'machinectl shell') or run \
+             'export XDG_RUNTIME_DIR=/run/user/$(id -u)' and try again.",
+        );
+    }
+    guided(
+        format!("this system cannot run {what} in the background"),
+        format!("Use '{foreground}' to run it."),
+    )
 }
 
-pub fn state() -> anyhow::Result<State> {
-    system::state()
+/// What a user is told whose services end when they log out, as those of
+/// a server do unless it is told otherwise, or `None` when theirs go on.
+/// `what` is the service, as a sentence starts with it. The command is on a
+/// line of its own and in the color of a command, to be copied.
+pub fn linger_hint(what: &str) -> Option<String> {
+    if lingers() {
+        return None;
+    }
+    let command = console::style("loginctl enable-linger").cyan();
+    Some(format!(
+        "{what} runs while you're logged in. To run it when the computer starts, run:\n\n\
+         {command}"
+    ))
 }
 
-/// The program that the service is installed to run, or `None` when that is
-/// not known.
-pub fn program() -> anyhow::Result<Option<PathBuf>> {
-    system::program()
+/// Whether the services of this user go on when the user is not logged in.
+/// What cannot be asked is taken to be so, and nothing is said.
+#[cfg(target_os = "linux")]
+fn lingers() -> bool {
+    use std::process::{Command, Stdio};
+
+    let shown = Command::new("loginctl")
+        .args(["show-user", "--property", "Linger", "--value"])
+        .arg(env::var_os("USER").unwrap_or_default())
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    shown.map_or(true, |shown| {
+        String::from_utf8_lossy(&shown.stdout).trim() != "no"
+    })
 }
 
-/// Install the service for the program at `program`, in place of an earlier
-/// one, to run from each login on. It is not started. One that runs is
-/// stopped, since it is the program as it was before.
-pub fn install(program: &Path) -> anyhow::Result<()> {
-    system::install(program)
-}
-
-pub fn start() -> anyhow::Result<()> {
-    system::start()
-}
-
-/// Stop the service until the next login.
-pub fn stop() -> anyhow::Result<()> {
-    system::stop()
-}
-
-/// Stop and remove the service. Returns whether there was one.
-pub fn uninstall() -> anyhow::Result<bool> {
-    system::uninstall()
+/// Only systemd ends the services of a user who logs out.
+#[cfg(not(target_os = "linux"))]
+fn lingers() -> bool {
+    true
 }
 
 /// A system that has nothing to keep the hub running with.
@@ -91,33 +124,42 @@ mod system {
 
     const NONE: &str = "this system has no background services";
 
+    /// A service of this program, which this system cannot have.
+    pub struct Unit;
+
+    pub const CONNECTOR: Unit = Unit;
+    pub const HUB: Unit = Unit;
+
     pub fn is_available() -> bool {
         false
     }
 
-    #[expect(clippy::unnecessary_wraps, reason = "as it is on the others")]
-    pub fn state() -> anyhow::Result<State> {
-        Ok(State::NotInstalled)
-    }
+    #[expect(clippy::unused_self, reason = "as it is on the others")]
+    impl Unit {
+        #[expect(clippy::unnecessary_wraps, reason = "as it is on the others")]
+        pub fn state(&self) -> anyhow::Result<State> {
+            Ok(State::NotInstalled)
+        }
 
-    #[expect(clippy::unnecessary_wraps, reason = "as it is on the others")]
-    pub fn program() -> anyhow::Result<Option<PathBuf>> {
-        Ok(None)
-    }
+        #[expect(clippy::unnecessary_wraps, reason = "as it is on the others")]
+        pub fn program(&self) -> anyhow::Result<Option<PathBuf>> {
+            Ok(None)
+        }
 
-    pub fn install(_: &Path) -> anyhow::Result<()> {
-        bail!(NONE)
-    }
+        pub fn install(&self, _: &Path) -> anyhow::Result<()> {
+            bail!(NONE)
+        }
 
-    pub fn start() -> anyhow::Result<()> {
-        bail!(NONE)
-    }
+        pub fn start(&self) -> anyhow::Result<()> {
+            bail!(NONE)
+        }
 
-    pub fn stop() -> anyhow::Result<()> {
-        bail!(NONE)
-    }
+        pub fn stop(&self) -> anyhow::Result<()> {
+            bail!(NONE)
+        }
 
-    pub fn uninstall() -> anyhow::Result<bool> {
-        bail!(NONE)
+        pub fn uninstall(&self) -> anyhow::Result<bool> {
+            bail!(NONE)
+        }
     }
 }

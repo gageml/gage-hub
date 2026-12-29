@@ -17,6 +17,7 @@ cliclack = "0.5"
 console = "0.16"
 gage-connector = { path = "../gage-connector" }
 gage-hub = { path = "../gage-hub" }
+gage-net = { path = "../gage-net" }
 gethostname = "1"
 indicatif = "0.18"
 rustyline = "17"
@@ -25,6 +26,7 @@ serde_json = { workspace = true }
 sha2 = "0.11"
 tabled = { version = "0.22", features = ["ansi"] }
 textwrap = "0.16"
+tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
 toml_edit = "0.25"
 ureq = { workspace = true }
 
