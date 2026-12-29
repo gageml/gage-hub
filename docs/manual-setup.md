@@ -228,3 +228,22 @@ You should see the hub status as **Running**. Note the session count.
 
 To test that the hub picks up new sessions, start a new session and re-run
 `gage hub status`. You should see the session count go up.
+
+## Ensure start on Linux
+
+On Linux, the hub service starts when you log in and stops when you log out.
+
+To keep the hub running after you log out, and to start it when the computer
+starts, run this once:
+
+```shell
+loginctl enable-linger
+```
+
+## Summary
+
+In this guide you installed Gage hub in steps ending with a hub that runs as a
+service and copies your sessions as you work.
+
+To stop the hub, run `gage hub stop`. To remove the service, run
+`gage hub uninstall`. Your sessions stay on the hub.
