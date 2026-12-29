@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, anyhow, bail};
 use clap::{Args, Subcommand};
+use cliclack as cli;
 use gage_connector::client::Client;
 use gage_connector::collect::{self, Found, Places, Session, Source, select, sources_named};
 use gage_connector::config::{self, Config};
@@ -16,8 +17,9 @@ use gage_connector::site;
 use gage_connector::wire::Held;
 
 use crate::cmd_auth;
+use crate::dialog::{self, DialogError, DialogResult};
 use crate::error::CliError;
-use crate::progress;
+use crate::progress::{self, Indicator};
 use crate::summary;
 use crate::table::{
     IdHighlighter, LimitArgs, Sessions, format_elapsed, format_project, format_size,
@@ -297,11 +299,34 @@ pub struct PushArgs {
     /// Send at most N latest sessions
     #[arg(short = 'n', long, value_name = "N", conflicts_with = "sessions")]
     limit: Option<usize>,
+
+    /// Send all sessions
+    #[arg(short, long, conflicts_with_all = ["sessions", "days", "limit"])]
+    all: bool,
+
+    /// Skip prompts
+    #[arg(short, long)]
+    yes: bool,
+}
+
+impl PushArgs {
+    /// Whether the command says which sessions to send.
+    fn is_chosen(&self) -> bool {
+        self.all || self.days.is_some() || self.limit.is_some() || !self.sessions.is_empty()
+    }
 }
 
 /// Push the sessions that `args` names or selects, the latest modified
 /// first. A session that fails does not stop the others.
 fn push(client: &Client, args: &PushArgs) -> Result<(), CliError> {
+    // Every session is a lot to send, so it is sent only when asked for.
+    if !args.is_chosen() {
+        return Err(guided(
+            "no sessions chosen",
+            "Use --all to send every session, or -n or --days to send the latest.",
+        )
+        .into());
+    }
     let config = Config::load(&config::path())?;
     let sources = sources_named(&config, args.source.as_slice())?;
     let unread = collect::unread(&config);
@@ -339,40 +364,120 @@ fn push(client: &Client, args: &PushArgs) -> Result<(), CliError> {
     let site_name = config.site()?;
     let site = Site::new(client, &credential.token, &site_name, None)
         .identified(site::id().context("reading the id of this site")?);
+    if args.all {
+        return dialog::run("Push sessions", || push_all(&site, chosen, args.yes));
+    }
+    let counts = send(&site, chosen, |_done, said| match said {
+        Said::Sent(line) => println!("{line}"),
+        Said::Failed(line) => eprintln!("{line}"),
+    })?;
+    if counts.relabeled > 0 {
+        println!("{} moved to site {site_name}", counts.relabeled);
+    }
+    println!("{} sent, {} already current", counts.sent, counts.current);
+    if counts.failed > 0 {
+        return Err(anyhow!("{} failed", counts.failed).into());
+    }
+    Ok(())
+}
+
+/// Send every one of `chosen` once the user agrees, which `yes` takes as
+/// said. It shows how far it is, and a line only for a session that fails.
+fn push_all(site: &Site, chosen: Vec<Found>, yes: bool) -> Result<DialogResult, DialogError> {
+    let total = chosen.len();
+    let sessions = dialog::count(total, "session");
+    cli::log::info(format!(
+        "This will send {sessions} to {}. Only what the hub lacks is sent.",
+        site.server()
+    ))?;
+    dialog::confirm_prompt(yes, "Continue?", true)?;
+    let mut indicator = Indicator::start("Sending sessions");
+    let mut failures = Vec::new();
+    let counts = send(site, chosen, |done, said| {
+        indicator.set(done, total);
+        if let Said::Failed(line) = said {
+            failures.push(line);
+        }
+    });
+    drop(indicator);
+    for line in &failures {
+        cli::log::error(line)?;
+    }
+    let counts = counts?;
+    if counts.is_stopped {
+        let done = counts.sent + counts.current + counts.relabeled;
+        return Err(DialogError::Failed(format!(
+            "Stopped after {done} of {sessions}. Run it again to send the rest."
+        )));
+    }
+    if counts.failed > 0 {
+        let sent = total - counts.failed;
+        return Err(dialog::partial("Sent", sent, total, "session"));
+    }
+    Ok(format!(
+        "Sent {}, {} already current",
+        dialog::count(counts.sent, "session"),
+        counts.current + counts.relabeled
+    )
+    .into())
+}
+
+/// How many sessions a push sent, and how many it did not have to.
+#[derive(Debug, Default)]
+struct Counts {
+    sent: usize,
+    /// Those that the hub has and that were at another site before.
+    relabeled: usize,
+    current: usize,
+    failed: usize,
+    /// Whether the user stopped it before it was through.
+    is_stopped: bool,
+}
+
+/// What a push says of one session.
+enum Said {
+    Sent(String),
+    Failed(String),
+}
+
+/// Send `chosen`, the first first. `say` is told how many are done before
+/// each, and what there is to say of one. A session that fails does not
+/// stop the others. It stops when the user interrupts a dialog.
+fn send(
+    site: &Site,
+    chosen: Vec<Found>,
+    mut say: impl FnMut(usize, Said),
+) -> anyhow::Result<Counts> {
     let mut held: HashMap<_, _> = site
         .held()
         .map_err(anyhow::Error::from)?
         .into_iter()
         .map(|h| ((h.attrs.session_type.clone(), h.id.clone()), h))
         .collect();
-    let (mut sent, mut relabeled, mut current, mut failed) = (0, 0, 0, 0);
-    for Found { source, session } in chosen {
+    let mut counts = Counts::default();
+    for (done, Found { source, session }) in chosen.into_iter().enumerate() {
+        if dialog::interrupted() {
+            counts.is_stopped = true;
+            break;
+        }
         let session_type = source.collector.session_type().to_string();
         let mut held = held.remove(&(session_type, session.id.clone()));
+        let name = format!("{}  {}", source.name, session.id);
         match site.push(source, &session, &mut held) {
-            Ok(Pushed::Current | Pushed::Waiting(Sent { bytes: 0, .. })) => current += 1,
-            Ok(Pushed::Relabeled) => relabeled += 1,
+            Ok(Pushed::Current | Pushed::Waiting(Sent { bytes: 0, .. })) => counts.current += 1,
+            Ok(Pushed::Relabeled) => counts.relabeled += 1,
             Ok(Pushed::Sent(content) | Pushed::Waiting(content)) => {
-                sent += 1;
-                println!("{}  {}  sent {content}", source.name, session.id);
+                counts.sent += 1;
+                say(done, Said::Sent(format!("{name}  sent {content}")));
             }
             Err(push::Error::Session(e)) => {
-                failed += 1;
-                eprintln!("{}  {}  failed: {e:#}", source.name, session.id);
+                counts.failed += 1;
+                say(done, Said::Failed(format!("{name}  failed: {e:#}")));
             }
-            Err(e) => {
-                return Err(anyhow!(e).context(format!("pushing {}", session.id)).into());
-            }
+            Err(e) => return Err(anyhow!(e).context(format!("pushing {}", session.id))),
         }
     }
-    if relabeled > 0 {
-        println!("{relabeled} moved to site {site_name}");
-    }
-    println!("{sent} sent, {current} already current");
-    if failed > 0 {
-        return Err(anyhow!("{failed} failed").into());
-    }
-    Ok(())
+    Ok(counts)
 }
 
 /// The sessions at `source`, the latest modified first.

@@ -69,9 +69,7 @@ claude  01555891-55b9-4797-970e-eed2e99d80a6  sent 1.1 MB (170.9 kB compressed)
 
 `push` sends only what's changed in the session since the last push.
 
-By default `push` sends all sessions for all sources.
-
-To limit the number of sessions pushed, use `-n / --limit`.
+Say which sessions to push. To push the latest few, use `-n / --limit`.
 
 ```shell
 gage session push -n 5
@@ -84,12 +82,23 @@ as it's still unique.
 gage session push claude 13e88f4f
 ```
 
+To push every session, use `-a / --all`. Gage says how many sessions that is and
+asks before it starts.
+
+```shell
+gage session push --all
+```
+
+Use `-y / --yes` to skip the question, as in a script.
+
 The hub has to be running. See [`gage hub start`](hub).
 
 | Option              | What it does                                      |
 | ------------------- | ------------------------------------------------- |
 | `-n`, `--limit <N>` | Send no more than the N latest sessions           |
 | `-d`, `--days <N>`  | Send the sessions that changed in the last N days |
+| `-a`, `--all`       | Send every session                                |
+| `-y`, `--yes`       | Skip the question that `--all` asks               |
 
 ## Working with different hubs
 

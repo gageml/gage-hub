@@ -209,6 +209,11 @@ mod tests {
         assert!(parse(&[]));
         assert!(parse(&["claude", "abc", "def"]));
         assert!(parse(&["-d", "7", "-n", "10"]));
+        assert!(parse(&["--all"]));
+        assert!(parse(&["--all", "--yes"]));
+        assert!(parse(&["claude", "-a"]));
+        assert!(!parse(&["--all", "-n", "10"]));
+        assert!(!parse(&["claude", "abc", "--all"]));
         assert!(!parse(&["claude", "abc", "--days", "7"]));
         assert!(!parse(&["claude", "abc", "--limit", "1"]));
     }
@@ -244,11 +249,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hub_is_started_in_the_foreground_at_an_address() {
-        let parse = |args: &[&str]| parses(&[&["hub", "start"], args].concat());
-        assert!(parse(&[]));
-        assert!(parse(&["--foreground", "--listen", "127.0.0.1:8000"]));
-    #[test]
     fn a_connector_copies_from_now_on_or_from_some_days_back() {
         let parse = |args: &[&str]| parses(&[&["connector", "start", "-f"], args].concat());
         assert!(parse(&[]));
@@ -258,6 +258,11 @@ mod tests {
         assert!(!parse(&["--days", "soon"]));
     }
 
+    #[test]
+    fn a_hub_is_started_in_the_foreground_at_an_address() {
+        let parse = |args: &[&str]| parses(&[&["hub", "start"], args].concat());
+        assert!(parse(&[]));
+        assert!(parse(&["--foreground", "--listen", "127.0.0.1:8000"]));
         assert!(!parse(&["--listen", "8000"]));
     }
 }

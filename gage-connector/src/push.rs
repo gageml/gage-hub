@@ -238,6 +238,11 @@ impl<'a> Site<'a> {
         }
     }
 
+    /// The base URL of the hub that this site sends to.
+    pub fn server(&self) -> &str {
+        self.client.server()
+    }
+
     /// The site, calling `tick` before each request that sends content.
     pub fn ticking(mut self, tick: impl Fn() + 'a) -> Self {
         self.tick = Box::new(tick);
