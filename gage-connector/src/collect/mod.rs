@@ -25,8 +25,15 @@ use serde::{Deserialize, Serialize};
 use crate::config::{Config, Sources};
 use crate::error::guided;
 
+mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod copilot;
+mod cursor;
+pub mod gemini;
+pub mod grok;
+mod opencode;
+pub mod pi;
 
 /// What is at a path that changed.
 #[derive(Debug, PartialEq)]
@@ -270,7 +277,17 @@ pub struct Record {
 }
 
 /// The collectors, in the order their sources are listed.
-const COLLECTORS: [&dyn Collector; 2] = [&claude::Claude, &codex::Codex];
+const COLLECTORS: [&dyn Collector; 9] = [
+    &claude::Claude,
+    &codex::Codex,
+    &grok::Grok,
+    &gemini::Gemini,
+    &cursor::Cursor,
+    &copilot::Copilot,
+    &opencode::OpenCode,
+    &pi::Pi,
+    &antigravity::Antigravity,
+];
 
 /// A place where sessions are found.
 #[derive(Debug)]
@@ -712,10 +729,8 @@ pub fn sources_named(config: &Config, names: &[String]) -> anyhow::Result<Vec<So
         [] => config.connect.sources.clone(),
         names => Sources::Named(names.to_vec()),
     };
-    // One that the config chose and this program cannot read is passed
-    // over: see `unread`. One that a command names is refused.
-    let is_unknown = |name: &&String| sources.iter().all(|s| s.name != **name);
-    if let Some(name) = names.iter().find(is_unknown) {
+    let names = chosen.names();
+    if let Some(name) = names.iter().find(|n| sources.iter().all(|s| s.name != **n)) {
         return Err(guided(
             format!("no source '{name}'"),
             "Use 'gage source list' to show sources.",
@@ -732,6 +747,22 @@ pub fn unread(config: &Config) -> Vec<String> {
     let chosen = config.connect.sources.names().iter();
     let unknown = chosen.filter(|name| sources.iter().all(|s| s.name != **name));
     unknown.cloned().collect()
+}
+
+/// What the user calls the agent that a source is named for.
+pub fn label(name: &str) -> &str {
+    match name {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        "grok" => "Grok Build",
+        "gemini" => "Gemini CLI",
+        "cursor" => "Cursor",
+        "copilot" => "Copilot",
+        "opencode" => "OpenCode",
+        "pi" => "Pi",
+        "antigravity" => "Antigravity",
+        name => name,
+    }
 }
 
 #[cfg(test)]
@@ -753,21 +784,18 @@ mod tests {
             let source = resolve(&config, Some(spec)).unwrap();
             (source.collector.session_type(), source.root)
         };
-        assert_eq!(
-            location("claude:/srv/c"),
-            ("claude", PathBuf::from("/srv/c"))
-        );
-        assert_eq!(location("claude").0, "claude");
-        let refusal = resolve(&config, Some("/srv/c")).unwrap_err().to_string();
-        assert_eq!(refusal, "no source '/srv/c'");
+        assert_eq!(location("pi:/srv/pi"), ("pi", PathBuf::from("/srv/pi")));
+        assert_eq!(location("codex").0, "codex");
+        let refusal = resolve(&config, Some("/srv/pi")).unwrap_err().to_string();
+        assert_eq!(refusal, "no source '/srv/pi'");
 
         // A name is looked up before a scheme, and the default is a name
         let mut name = |name: &str, source: &str| {
             config.source.insert(name.to_string(), source.to_string());
         };
         name("work", "claude:/srv/work");
-        name("claude", "claude:/srv/other");
-        name(DEFAULT, "claude:/srv/default");
+        name("pi", "pi:/srv/other");
+        name(DEFAULT, "codex:/srv/codex");
         let location = |spec: Option<&str>| {
             let source = resolve(&config, spec).unwrap();
             (source.collector.session_type(), source.root)
@@ -776,32 +804,99 @@ mod tests {
             location(Some("work")),
             ("claude", PathBuf::from("/srv/work"))
         );
-        assert_eq!(
-            location(Some("claude")),
-            ("claude", PathBuf::from("/srv/other"))
-        );
-        assert_eq!(location(None), ("claude", PathBuf::from("/srv/default")));
+        assert_eq!(location(Some("pi")), ("pi", PathBuf::from("/srv/other")));
+        assert_eq!(location(None), ("codex", PathBuf::from("/srv/codex")));
     }
 
     #[test]
     fn with_no_default_the_source_is_the_only_one_there_is() {
         let sources = |names: &[&str]| {
-            let named = |name: &&str| Source {
-                name: name.to_string(),
-                ..source("claude", Path::new("/srv"))
-            };
+            let named = |name: &&str| source(name, Path::new("/srv"));
             names.iter().map(named).collect::<Vec<_>>().into_iter()
         };
-        assert_eq!(only(sources(&["work"])).unwrap().name, "work");
+        assert_eq!(only(sources(&["pi"])).unwrap().name, "pi");
         let none = only(sources(&[])).unwrap_err();
         assert_eq!(none.to_string(), "no sessions on this computer");
-        let many = only(sources(&["claude", "work", "old"])).unwrap_err();
+        let many = only(sources(&["claude", "codex", "pi"])).unwrap_err();
         assert_eq!(
             many.to_string(),
-            "--source required (available: claude, work, old)"
+            "--source required (available: claude, codex, pi)"
         );
         let guidance = crate::error::guidance(&many).unwrap();
         assert!(guidance.contains("'gage source default <SOURCE>'"));
+    }
+
+    #[test]
+    fn a_codex_summary_counts_the_conversation_and_takes_the_first_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let lines = [
+            r#"{"type":"session_meta","payload":{"cwd":"/home/ada"}}"#,
+            r#"{"type":"turn_context","payload":{"model":"gpt-x"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>x</environment_context>"}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"developer","content":"rules"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"\nFix it\nnow"}]}}"#,
+            r#"{"type":"event_msg","payload":{"type":"user_message","message":"Fix it"}}"#,
+            r#"{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{}"}}"#,
+            r#"{"type":"response_item","payload":{"type":"function_call_output","output":"ok"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done"}]}}"#,
+            "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assist",
+        ];
+        fs::write(&path, lines.join("\n")).unwrap();
+        let session = |path: PathBuf| Session {
+            id: ID.to_string(),
+            native_id: ID.to_string(),
+            project: String::new(),
+            path,
+            size: 0,
+            modified: SystemTime::UNIX_EPOCH,
+        };
+        let summary = codex::Codex.summary(&session(path.clone())).unwrap();
+        let expected = Summary {
+            title: Some("Fix it".to_string()),
+            model: Some("gpt-x".to_string()),
+            messages: 5,
+            is_empty: false,
+        };
+        assert_eq!(summary, expected);
+
+        fs::write(&path, format!("{}\n", lines.first().unwrap())).unwrap();
+        assert!(codex::Codex.summary(&session(path)).unwrap().is_empty);
+    }
+
+    #[test]
+    fn a_pi_summary_takes_the_name_of_the_session_before_its_first_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let lines = [
+            r#"{"type":"session","id":"x","version":3,"cwd":"/home/ada"}"#,
+            r#"{"type":"model_change","modelId":"chosen"}"#,
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"Hello there"}]}}"#,
+            r#"{"type":"message","message":{"role":"assistant","model":"answered","content":[]}}"#,
+            r#"{"type":"message","message":{"role":"toolResult","content":"ok"}}"#,
+        ];
+        let named = r#"{"type":"session_info","name":" Greeting "}"#;
+        let session = Session {
+            id: ID.to_string(),
+            native_id: ID.to_string(),
+            project: String::new(),
+            path: path.clone(),
+            size: 0,
+            modified: SystemTime::UNIX_EPOCH,
+        };
+        fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+        let summary = pi::Pi.summary(&session).unwrap();
+        let expected = Summary {
+            title: Some("Hello there".to_string()),
+            model: Some("answered".to_string()),
+            messages: 3,
+            is_empty: false,
+        };
+        assert_eq!(summary, expected);
+
+        fs::write(&path, format!("{}\n{named}\n", lines.join("\n"))).unwrap();
+        let title = pi::Pi.summary(&session).unwrap().title;
+        assert_eq!(title.as_deref(), Some("Greeting"));
     }
 
     #[test]
@@ -845,9 +940,18 @@ mod tests {
 
     #[test]
     fn a_path_that_changed_gives_the_session_that_is_listed() {
+        const PLAIN: &str = "rollout-2026-12-16T15-23-22-";
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let paths = [("claude", format!("projects/-home-ada/{ID}.jsonl"))];
+        let codex = format!("sessions/2026/12/16/{PLAIN}{ID}.jsonl");
+        let paths = [
+            ("claude", format!("projects/-home-ada/{ID}.jsonl")),
+            ("codex", codex.clone()),
+            (
+                "pi",
+                format!("sessions/-p-/2026-11-20T07-51-20-097Z_{ID}.jsonl"),
+            ),
+        ];
         for (session_type, path) in &paths {
             let root = root.join(session_type);
             write(&root, path);
@@ -876,6 +980,11 @@ mod tests {
         write(&root, &gage);
         let at = source("claude", &root).session_at(&root.join(gage));
         assert_eq!(at.unwrap(), At::Nothing);
+
+        let database = source("opencode", &root);
+        for (path, expected) in [("opencode.db-wal", At::Unknown), ("log/a.log", At::Nothing)] {
+            assert_eq!(database.session_at(&root.join(path)).unwrap(), expected);
+        }
     }
 
     /// A source of the collector for `session_type` at `root`.
@@ -911,10 +1020,29 @@ mod tests {
             &format!("claude/projects/-home-ada-work/{ID}.jsonl"),
             "{\"type\":\"session-owner\"}\nnot json\n{\"type\":\"user\",\"cwd\":\"/home/ada/work\"}\n",
         );
-        let source = source("claude", &root.join("claude"));
-        let session = source.sessions().unwrap().remove(0);
-        let found = source.directory(&session).unwrap();
-        assert_eq!(found, Some(PathBuf::from("/home/ada/work")));
+        put(
+            &format!("pi/sessions/--home-ada--/2026-11-20T07-51-20-097Z_{ID}.jsonl"),
+            "{\"type\":\"session\",\"cwd\":\"/home/ada\"}\n",
+        );
+        put(
+            &format!("codex/sessions/2026/12/16/rollout-2026-12-16T15-23-22-{ID}.jsonl"),
+            "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/srv/app\"}}\n",
+        );
+        put(
+            &format!("grok/sessions/%2Fsrv%2Fmy%20app/{ID}/updates.jsonl"),
+            "{}\n",
+        );
+        for (agent, directory) in [
+            ("claude", "/home/ada/work"),
+            ("pi", "/home/ada"),
+            ("codex", "/srv/app"),
+            ("grok", "/srv/my app"),
+        ] {
+            let source = source(agent, &root.join(agent));
+            let session = source.sessions().unwrap().remove(0);
+            let found = source.directory(&session).unwrap();
+            assert_eq!(found, Some(PathBuf::from(directory)), "{agent}");
+        }
     }
 
     #[test]
@@ -970,129 +1098,36 @@ mod tests {
     }
 
     #[test]
-    fn a_source_with_no_directory_has_no_sessions() {
+    fn a_name_the_user_chose_for_a_pi_session_is_made_unique_by_its_time() {
         let dir = tempfile::tempdir().unwrap();
-        for collector in COLLECTORS {
-            let sessions = collector.sessions(&dir.path().join("none")).unwrap();
-            assert_eq!(sessions, []);
+        let times = ["2026-11-20T07-51-20-097Z", "2026-11-21T00-00-00-000Z"];
+        let [first, second] = times;
+        for (project, file) in [
+            ("--a--", format!("{first}_{ID}")),
+            ("--a--", format!("{first}_my review")),
+            ("--b--", format!("{second}_my review")),
+            ("--b--", "other".to_string()),
+        ] {
+            write(dir.path(), &format!("sessions/{project}/{file}.jsonl"));
         }
-    }
-
-    #[test]
-    fn config_sources_follow_the_defaults_without_repeats() {
-        let config: Config = toml::from_str(
-            "[source]\ndefault = \"claude:\"\nwork = \"claude:/srv/claude\"\nold = \"other:/srv/other\"\n",
-        )
-        .unwrap();
-        let (sources, unknown) = known(&config);
-        let names: Vec<_> = sources.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["claude", "codex", "work"]);
-        assert_eq!(sources.last().unwrap().root, Path::new("/srv/claude"));
-        assert_eq!(unknown, ["old (other:/srv/other)"]);
-    }
-
-    fn found<'a>(source: &'a Source, id: &str, modified: SystemTime) -> Found<'a> {
-        Found {
-            source,
-            session: Session {
-                id: id.to_string(),
-                native_id: id.to_string(),
-                project: "p".to_string(),
-                path: PathBuf::new(),
-                size: 1,
-                modified,
-            },
+        let mut sessions = pi::Pi.sessions(dir.path()).unwrap();
+        sessions.sort_by(|a, b| a.id.cmp(&b.id));
+        let ids: Vec<_> = sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                ID,
+                &format!("my-review-{first}"),
+                &format!("my-review-{second}")
+            ]
+        );
+        for session in &sessions {
+            let Content::File(path) = pi::Pi.content(session) else {
+                panic!("a Pi session is a file");
+            };
+            assert!(path.exists(), "{}", path.display());
         }
-    }
-
-    #[test]
-    fn a_selection_is_by_days_and_then_by_number() {
-        let (now, source) = (SystemTime::now(), known(&Config::default()).0.remove(0));
-        let select = |days, limit| {
-            let found = [7, 0, 30, 2]
-                .into_iter()
-                .map(|days| found(&source, &days.to_string(), now - DAY * days))
-                .collect();
-            let chosen = select(found, now, days, limit);
-            let ids = chosen.iter().map(|f| f.session.id.clone());
-            ids.collect::<Vec<_>>()
-        };
-        assert_eq!(select(None, None), ["0", "2", "7", "30"]);
-        assert_eq!(select(Some(7), None), ["0", "2", "7"]);
-        assert_eq!(select(Some(1), None), ["0"]);
-        assert_eq!(select(None, Some(2)), ["0", "2"]);
-        assert_eq!(select(Some(7), Some(1)), ["0"]);
-        // Further back than the clock goes is every session
-        assert_eq!(select(Some(u32::MAX), None), ["0", "2", "7", "30"]);
-    }
-
-    #[test]
-    fn a_source_that_is_not_known_is_refused() {
-        let names = |names: &[&str]| {
-            let names: Vec<_> = names.iter().map(|n| n.to_string()).collect();
-            sources_named(&Config::default(), &names)
-                .map(|sources| sources.into_iter().map(|s| s.name).collect::<Vec<_>>())
-        };
-        assert_eq!(names(&[]).unwrap(), ["claude", "codex"]);
-        assert_eq!(names(&["claude"]).unwrap(), ["claude"]);
-        assert!(names(&["claude", "other"]).is_err());
-
-        // One that the config chose and is not known is passed over
-        let mut config = Config::default();
-        config.connect.sources = Sources::Named(vec!["claude".into(), "other".into()]);
-        let chosen = sources_named(&config, &[]).unwrap();
-        assert_eq!(chosen.len(), 1);
-        assert_eq!(unread(&config), ["other"]);
-
-        let mut config = Config::default();
-        config.connect.sources = Sources::Named(vec!["claude".to_string()]);
-        let chosen = |names: &[String]| sources_named(&config, names).unwrap().remove(0).name;
-        assert_eq!(chosen(&[]), "claude");
-        assert_eq!(chosen(&["claude".to_string()]), "claude");
-
-        // An empty list is no source, and not all of them
-        config.connect.sources = Sources::Named(Vec::new());
-        assert!(sources_named(&config, &[]).unwrap().is_empty());
-        let named = sources_named(&config, &["claude".to_string()]).unwrap();
-        assert_eq!(named.len(), 1);
-    }
-
-    #[test]
-    fn a_codex_summary_counts_the_conversation_and_takes_the_first_prompt() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("rollout.jsonl");
-        let lines = [
-            r#"{"type":"session_meta","payload":{"cwd":"/home/ada"}}"#,
-            r#"{"type":"turn_context","payload":{"model":"gpt-x"}}"#,
-            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>x</environment_context>"}]}}"#,
-            r#"{"type":"response_item","payload":{"type":"message","role":"developer","content":"rules"}}"#,
-            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"\nFix it\nnow"}]}}"#,
-            r#"{"type":"event_msg","payload":{"type":"user_message","message":"Fix it"}}"#,
-            r#"{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{}"}}"#,
-            r#"{"type":"response_item","payload":{"type":"function_call_output","output":"ok"}}"#,
-            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done"}]}}"#,
-            "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assist",
-        ];
-        fs::write(&path, lines.join("\n")).unwrap();
-        let session = |path: PathBuf| Session {
-            id: ID.to_string(),
-            native_id: ID.to_string(),
-            project: String::new(),
-            path,
-            size: 0,
-            modified: SystemTime::UNIX_EPOCH,
-        };
-        let summary = codex::Codex.summary(&session(path.clone())).unwrap();
-        let expected = Summary {
-            title: Some("Fix it".to_string()),
-            model: Some("gpt-x".to_string()),
-            messages: 5,
-            is_empty: false,
-        };
-        assert_eq!(summary, expected);
-
-        fs::write(&path, format!("{}\n", lines.first().unwrap())).unwrap();
-        assert!(codex::Codex.summary(&session(path)).unwrap().is_empty);
+        assert_eq!(sessions.last().unwrap().native_id, "my review");
     }
 
     #[test]
@@ -1153,5 +1188,113 @@ mod tests {
 
         fs::write(unfinished, &by_user).unwrap();
         assert_eq!(found().len(), 4);
+    }
+
+    #[test]
+    fn a_source_with_no_directory_has_no_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        for collector in COLLECTORS {
+            let sessions = collector.sessions(&dir.path().join("none")).unwrap();
+            assert_eq!(sessions, []);
+        }
+    }
+
+    #[test]
+    fn config_sources_follow_the_defaults_without_repeats() {
+        let config: Config = toml::from_str(
+            "[source]\ndefault = \"claude:\"\nwork = \"claude:/srv/claude\"\nold = \"other:/srv/other\"\n",
+        )
+        .unwrap();
+        let (sources, unknown) = known(&config);
+        let names: Vec<_> = sources.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "claude",
+                "codex",
+                "grok",
+                "gemini",
+                "cursor",
+                "copilot",
+                "opencode",
+                "pi",
+                "antigravity",
+                "work"
+            ]
+        );
+        assert_eq!(sources.last().unwrap().root, Path::new("/srv/claude"));
+        assert_eq!(unknown, ["old (other:/srv/other)"]);
+    }
+
+    fn found<'a>(source: &'a Source, id: &str, modified: SystemTime) -> Found<'a> {
+        Found {
+            source,
+            session: Session {
+                id: id.to_string(),
+                native_id: id.to_string(),
+                project: "p".to_string(),
+                path: PathBuf::new(),
+                size: 1,
+                modified,
+            },
+        }
+    }
+
+    #[test]
+    fn a_selection_is_by_days_and_then_by_number() {
+        let (now, source) = (SystemTime::now(), known(&Config::default()).0.remove(0));
+        let select = |days, limit| {
+            let found = [7, 0, 30, 2]
+                .into_iter()
+                .map(|days| found(&source, &days.to_string(), now - DAY * days))
+                .collect();
+            let chosen = select(found, now, days, limit);
+            let ids = chosen.iter().map(|f| f.session.id.clone());
+            ids.collect::<Vec<_>>()
+        };
+        assert_eq!(select(None, None), ["0", "2", "7", "30"]);
+        assert_eq!(select(Some(7), None), ["0", "2", "7"]);
+        assert_eq!(select(Some(1), None), ["0"]);
+        assert_eq!(select(None, Some(2)), ["0", "2"]);
+        assert_eq!(select(Some(7), Some(1)), ["0"]);
+        // Further back than the clock goes is every session
+        assert_eq!(select(Some(u32::MAX), None), ["0", "2", "7", "30"]);
+    }
+
+    #[test]
+    fn a_source_that_is_not_known_is_refused() {
+        let names = |names: &[&str]| {
+            let names: Vec<_> = names.iter().map(|n| n.to_string()).collect();
+            sources_named(&Config::default(), &names)
+                .map(|sources| sources.into_iter().map(|s| s.name).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            names(&[]).unwrap(),
+            [
+                "claude",
+                "codex",
+                "grok",
+                "gemini",
+                "cursor",
+                "copilot",
+                "opencode",
+                "pi",
+                "antigravity"
+            ]
+        );
+        assert_eq!(names(&["pi"]).unwrap(), ["pi"]);
+        assert!(names(&["pi", "other"]).is_err());
+
+        let mut config = Config::default();
+        config.connect.sources = Sources::Named(vec!["pi".to_string()]);
+        let chosen = |names: &[String]| sources_named(&config, names).unwrap().remove(0).name;
+        assert_eq!(chosen(&[]), "pi");
+        assert_eq!(chosen(&["claude".to_string()]), "claude");
+
+        // An empty list is no source, and not all of them
+        config.connect.sources = Sources::Named(Vec::new());
+        assert!(sources_named(&config, &[]).unwrap().is_empty());
+        let named = sources_named(&config, &["claude".to_string()]).unwrap();
+        assert_eq!(named.len(), 1);
     }
 }

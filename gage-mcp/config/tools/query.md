@@ -39,7 +39,8 @@ the id the agent itself shows for the session; the other three name their
 session `session_id`, and rows within a session are ordered by `line`.
 
 session is one row per session: `title`, `project` the directory the agent
-worked in, `site` the computer, `session_type` the agent (claude or codex),
+worked in, `site` the computer, `session_type` the agent (claude, codex, grok,
+gemini, cursor, copilot, opencode, pi, or antigravity),
 `modified` the time of the last change in UTC, `model`, `message_count`,
 `line_count`, `is_empty`, the token totals, and `cost_usd`.
 

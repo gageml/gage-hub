@@ -20,10 +20,12 @@ gage-hub = { path = "../gage-hub" }
 gage-net = { path = "../gage-net" }
 gethostname = "1"
 getrandom = { version = "0.4", features = ["std"] }
+# The settings of an agent, with their keys in the order that the user has them.
+indexmap = { version = "2", features = ["serde"] }
 indicatif = "0.18"
 rustyline = "17"
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = "0.11"
 tabled = { version = "0.22", features = ["ansi"] }
 textwrap = "0.16"

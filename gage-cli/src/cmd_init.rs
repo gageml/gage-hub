@@ -33,7 +33,7 @@ use gage_connector::config::{self, Config, Sources};
 use gage_connector::error::{guidance, guided};
 use gage_connector::state::{Activity, Phase};
 
-use crate::agent::{self, Agent};
+use crate::agent::{self, Agent, Has};
 use crate::checks::Level;
 use crate::cmd_connector::{self, FromArgs};
 use crate::cmd_hub;
@@ -592,7 +592,6 @@ fn leave(hub: Option<HubName>) -> Result<DialogResult, DialogError> {
     };
     let hub = hub.unwrap_or_else(|| HubName::of(short(&joined.hub.id)));
     dialog::confirm_prompt(false, &format!("Leave hub {hub}?"), false)?;
-    let wanted = format!("{}/mcp", joined.url());
     let (removed, is_told) = step("Leaving the hub", || -> anyhow::Result<_> {
         cmd_connector::remove_service()?;
         // It would go on with a token that is gone.
@@ -602,7 +601,7 @@ fn leave(hub: Option<HubName>) -> Result<DialogResult, DialogError> {
                 "Press Ctrl+C there to stop it, and run 'gage init' again.",
             ));
         }
-        let has_hub = |agent: &Agent| agent.server_url().as_deref() == Some(wanted.as_str());
+        let has_hub = |agent: &Agent| agent.has_hub(&joined.url()) == Has::This;
         let agents = agent::installed().into_iter().filter(has_hub);
         let removed: Vec<Agent> = agents
             .filter(|agent| agent.remove_server().is_ok())
@@ -706,8 +705,7 @@ fn choose_sources(
         return Ok(found);
     }
     if found.is_empty() {
-        let none = "No coding agent was found on this computer. Gage works with Claude Code and \
-                    Codex.";
+        let none = "No coding agent was found on this computer.";
         // A hub with no sources still keeps the sessions of other computers.
         if place == Place::Elsewhere {
             return Err(DialogError::Failed(none.to_string()));
@@ -947,10 +945,9 @@ fn agents_of(chosen: &[Candidate]) -> Vec<Agent> {
 /// those for which that failed. A failure does not stop setup, since
 /// copying works without it.
 fn give_hub_to(client: &Client, agents: &[Agent]) -> (Vec<Agent>, Vec<String>) {
-    let wanted = format!("{}/mcp", client.server());
     let (mut added, mut failed) = (Vec::new(), Vec::new());
     for agent in agents {
-        if agent.server_url().as_deref() == Some(wanted.as_str()) {
+        if agent.has_hub(client.server()) == Has::This {
             continue;
         }
         match agent.add_server(client.server()) {

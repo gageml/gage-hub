@@ -172,10 +172,25 @@ mod tests {
         set(&mut config, "work", "claude:/w");
         let rows = rows(&config);
         let names: Vec<_> = rows.iter().map(|[name, _]| name.as_str()).collect();
-        assert_eq!(names, ["claude", "codex", "old", "work (default)"]);
+        assert_eq!(
+            names,
+            [
+                "claude",
+                "codex",
+                "grok",
+                "gemini",
+                "cursor",
+                "copilot",
+                "opencode",
+                "pi",
+                "antigravity",
+                "old",
+                "work (default)"
+            ]
+        );
         let paths: Vec<_> = rows.iter().map(|[_, path]| path.as_str()).collect();
         // What is not a source is shown as the config has it
-        assert_eq!(paths.get(2), Some(&"other:/c"));
+        assert_eq!(paths.get(9), Some(&"other:/c"));
         assert_eq!(paths.last(), Some(&"/w"));
     }
 

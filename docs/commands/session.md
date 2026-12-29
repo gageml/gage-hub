@@ -4,7 +4,8 @@ title: gage session
 
 List the sessions of your coding agents, and send them to the hub.
 
-Gage reads Claude Code and Codex sessions.
+Gage reads the sessions of Claude Code, Codex, Grok Build, Gemini CLI, Cursor
+CLI, Copilot CLI, OpenCode, Pi, and Antigravity.
 
 ## `gage session list`
 

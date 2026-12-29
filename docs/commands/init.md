@@ -92,7 +92,8 @@ Gage lists the coding agents that are installed on this computer or that have
 sessions here, with how many sessions each has. Gage copies the sessions of the
 ones you select and gives those agents access to the hub.
 
-Gage works with Claude Code and Codex.
+Gage works with Claude Code, Codex, Grok Build, Gemini CLI, Cursor CLI, Copilot
+CLI, OpenCode, Pi, and Antigravity.
 
 The answer is saved as `connect.sources` in the config.
 

@@ -8,7 +8,8 @@ A _source_ is a directory in which a coding agent keeps its sessions. It is
 written as `SCHEME:PATH`, as in `claude:/home/ada/.claude`. The scheme says
 which agent the sessions are of, and so how to read them.
 
-The schemes are `claude` and `codex`.
+The schemes are `claude`, `codex`, `grok`, `gemini`, `cursor`, `copilot`,
+`opencode`, `pi`, and `antigravity`.
 
 ## `gage source list`
 
@@ -19,12 +20,19 @@ gage source list
 ```
 
 ```text
-╭────────┬───────────╮
-│ Name   │ Path      │
-├────────┼───────────┤
-│ claude │ ~/.claude │
-│ codex  │ ~/.codex  │
-╰────────┴───────────╯
+╭─────────────┬─────────────────────────╮
+│ Name        │ Path                    │
+├─────────────┼─────────────────────────┤
+│ claude      │ ~/.claude               │
+│ codex       │ ~/.codex                │
+│ grok        │ ~/.grok                 │
+│ gemini      │ ~/.gemini               │
+│ cursor      │ ~/.cursor               │
+│ copilot     │ ~/.copilot              │
+│ opencode    │ ~/.local/share/opencode │
+│ pi          │ ~/.pi/agent             │
+│ antigravity │ ~/.gemini               │
+╰─────────────┴─────────────────────────╯
 ```
 
 When one source is marked `(default)`, `gage session list` reads it when you
@@ -70,10 +78,17 @@ later, set the default again.
 Each agent is a source at the directory where it keeps its files, under the name
 of its scheme:
 
-| Agent       | Directory   | Set another with    |
-| ----------- | ----------- | ------------------- |
-| Claude Code | `~/.claude` | `CLAUDE_CONFIG_DIR` |
-| Codex       | `~/.codex`  | `CODEX_HOME`        |
+| Agent       | Directory                 | Set another with      |
+| ----------- | ------------------------- | --------------------- |
+| Claude Code | `~/.claude`               | `CLAUDE_CONFIG_DIR`   |
+| Codex       | `~/.codex`                | `CODEX_HOME`          |
+| Grok Build  | `~/.grok`                 | `GROK_HOME`           |
+| Gemini CLI  | `~/.gemini`               | `GEMINI_CLI_HOME`     |
+| Cursor CLI  | `~/.cursor`               |                       |
+| Copilot CLI | `~/.copilot`              | `COPILOT_HOME`        |
+| OpenCode    | `~/.local/share/opencode` | `XDG_DATA_HOME`       |
+| Pi          | `~/.pi/agent`             | `PI_CODING_AGENT_DIR` |
+| Antigravity | `~/.gemini`               |                       |
 
 You name other sources in `~/.gage/config.toml`:
 

@@ -30,10 +30,13 @@ use windows as system;
 
 /// What the user can have set to say where things are. The service manager
 /// does not run the user's shell, so the service is given what is set now.
-const VARIABLES: [&str; 5] = [
+const VARIABLES: [&str; 8] = [
     "GAGE_HOME",
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
+    "GROK_HOME",
+    "GEMINI_CLI_HOME",
+    "COPILOT_HOME",
     "PI_CODING_AGENT_DIR",
     "XDG_DATA_HOME",
 ];

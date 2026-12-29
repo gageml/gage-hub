@@ -13,8 +13,14 @@ use chrono::DateTime;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+mod antigravity;
 mod claude;
 mod codex;
+mod copilot;
+mod cursor;
+mod gemini;
+mod grok;
+mod opencode;
 mod pi;
 
 /// A session as read from its content.
@@ -117,8 +123,14 @@ pub struct Summary {
 /// this build cannot read it.
 pub fn read(content_format: &str, content: impl BufRead) -> Result<Session, String> {
     match content_format {
+        "antigravity-jsonl 1" => antigravity::read(content),
         "claude-jsonl 1" => claude::read(content),
         "codex-rollout 1" => codex::read(content),
+        "grok-updates 1" => grok::read(content),
+        "gemini-jsonl 1" => gemini::read(content),
+        "cursor-jsonl 1" => cursor::read(content),
+        "copilot-events 1" => copilot::read(content),
+        "opencode-jsonl 1" => opencode::read(content),
         "pi-jsonl 1" => pi::read(content),
         _ => Err(format!(
             "this server cannot index the content format {content_format}"
@@ -200,11 +212,16 @@ impl Grown {
 
 impl Reader {
     /// A reader of a session in `content_format` from its start. `None`
-    /// is a format that this build does not read.
+    /// is a format that cannot be read in parts: one that this build does
+    /// not read, or `gemini-jsonl 1` or `opencode-jsonl 1`, in which a
+    /// later line can change what an earlier one says.
     pub fn new(content_format: &str) -> Option<Self> {
         let reading: Box<dyn Reading + Send> = match content_format {
             "claude-jsonl 1" => Box::new(claude::Claude::new()),
             "codex-rollout 1" => Box::new(codex::Codex::new()),
+            "grok-updates 1" => Box::new(grok::Grok::new()),
+            "cursor-jsonl 1" => Box::new(cursor::Cursor::new()),
+            "copilot-events 1" => Box::new(copilot::Copilot::new()),
             "pi-jsonl 1" => Box::new(pi::Pi::new()),
             _ => return None,
         };

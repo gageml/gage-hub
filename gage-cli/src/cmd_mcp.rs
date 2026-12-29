@@ -1,8 +1,9 @@
 //! The `mcp` commands: giving the coding agents the hub's MCP endpoint.
 
-use std::io::{self, IsTerminal};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::time::Duration;
 
+use anyhow::Context;
 use clap::{Args, Subcommand};
 use cliclack as cli;
 use gage_connector::client::Client;
@@ -10,7 +11,7 @@ use gage_connector::config::{self, Config};
 use gage_connector::wire::{SITE, display_string};
 use serde_json::{Map, Value, json};
 
-use crate::agent::{self, Agent};
+use crate::agent::{self, Agent, Has};
 use crate::checks::{Level, Report, tone};
 use crate::cmd_auth;
 use crate::dialog::{self, DialogError, DialogResult};
@@ -37,6 +38,13 @@ pub enum McpCommand {
     /// agent has it. Ends with 1 when something is wrong.
     Status,
 
+    /// Run Gage MCP as a local server
+    ///
+    /// The agents that take a local server run this. It reads requests
+    /// from standard input, passes each to the hub with the token of this
+    /// computer, and writes the answers to standard output.
+    Serve,
+
     /// Print the request headers that carry the token, as JSON
     ///
     /// The agents run this. The output holds the token of this computer.
@@ -46,7 +54,7 @@ pub enum McpCommand {
 
 #[derive(Args)]
 pub struct AgentArgs {
-    /// Agent name (claude, codex)
+    /// Agent name, as 'gage source list' shows it (claude, codex, ...)
     #[arg(value_name = "AGENT", conflicts_with = "all")]
     agents: Vec<String>,
 
@@ -64,6 +72,7 @@ pub fn run(command: &McpCommand, client: &Client) -> Result<(), CliError> {
         McpCommand::Install(args) => dialog::run("Install MCP", || install(client, args)),
         McpCommand::Uninstall(args) => dialog::run("Uninstall MCP", || uninstall(args)),
         McpCommand::Status => status(client),
+        McpCommand::Serve => Ok(serve(client)?),
         McpCommand::Headers => headers(client),
     }
 }
@@ -146,22 +155,27 @@ pub fn report(client: &Client) -> Report {
     };
     for agent in installed {
         let fix = || Some(format!("gage mcp install {}", agent.name()));
-        lines.push(match agent.server_url() {
-            None if !is_chosen(agent) => StatusLine::Row(StatusRow {
+        lines.push(match agent.has_hub(client.server()) {
+            Has::This => row(agent.label(), "Installed".to_string(), Level::Ok, None),
+            // What an agent that the user left out has is theirs to keep.
+            Has::Other(what) if !is_chosen(agent) => StatusLine::Row(StatusRow {
+                label: agent.label().to_string(),
+                value: format!("Installed for another hub: {what} (not in connect.sources)"),
+                tone: None,
+                fix: None,
+            }),
+            Has::Other(what) => {
+                worst = Level::Problem;
+                let value = format!("Installed for another hub: {what}");
+                row(agent.label(), value, Level::Problem, fix())
+            }
+            Has::No if !is_chosen(agent) => StatusLine::Row(StatusRow {
                 label: agent.label().to_string(),
                 value: "Not installed (not in connect.sources)".to_string(),
                 tone: None,
                 fix: None,
             }),
-            Some(url) if url == wanted => {
-                row(agent.label(), "Installed".to_string(), Level::Ok, None)
-            }
-            Some(url) => {
-                worst = Level::Problem;
-                let value = format!("Installed for another hub: {url}");
-                row(agent.label(), value, Level::Problem, fix())
-            }
-            None => {
+            Has::No => {
                 worst = Level::Problem;
                 let value = "Not installed".to_string();
                 row(agent.label(), value, Level::Problem, fix())
@@ -330,6 +344,116 @@ fn headers(client: &Client) -> Result<(), CliError> {
     Ok(())
 }
 
+/// How long the hub has to answer what an agent asks through this
+/// program. A query over many sessions takes a while.
+const SERVE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// What the answers to an agent are numbered with when they are errors of
+/// this program and not of the hub.
+const SERVER_ERROR: i64 = -32000;
+
+/// Be a local MCP server for an agent: pass each message that comes on
+/// standard input, one to a line, to the hub of `client`, and write what
+/// the hub answers to standard output. It ends when the agent closes the
+/// input.
+fn serve(client: &Client) -> anyhow::Result<()> {
+    let mut output = io::stdout().lock();
+    for line in io::stdin().lock().lines() {
+        let line = line.context("reading what the agent asks")?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(answer) = pass(client, &line) {
+            writeln!(output, "{answer}").context("answering the agent")?;
+            output.flush().context("answering the agent")?;
+        }
+    }
+    Ok(())
+}
+
+/// Pass `message` to the hub of `client` with the token of this computer.
+/// Returns the answer as one line, or `None` for a message that has none,
+/// as a notification. What goes wrong is an answer too, so that the agent
+/// tells its user and does not wait.
+fn pass(client: &Client, message: &str) -> Option<String> {
+    let id = serde_json::from_str::<Value>(message)
+        .ok()
+        .and_then(|message| message.get("id").cloned());
+    // The token is read each time, since a computer that joins a hub again
+    // has another.
+    let sent = cmd_auth::credential(client)
+        .map_err(|e| format!("{e:#}"))
+        .and_then(|credential| send(client, &credential.token, message));
+    match sent {
+        Ok(answer) => answer,
+        // A message with no id is not answered.
+        Err(reason) => id.map(|id| {
+            let error = json!({"code": SERVER_ERROR, "message": reason});
+            json!({"jsonrpc": "2.0", "id": id, "error": error}).to_string()
+        }),
+    }
+}
+
+/// Send `message` to the hub of `client`, and return its answer as one
+/// line when it has one. The error is what to tell the agent.
+fn send(client: &Client, token: &str, message: &str) -> Result<Option<String>, String> {
+    let site = Config::load(&config::path()).and_then(|config| config.site());
+    let mut request = client
+        .agent()
+        .post(format!("{}/mcp", client.server()))
+        .config()
+        .timeout_global(Some(SERVE_TIMEOUT))
+        .http_status_as_error(false)
+        .build()
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream");
+    if let Ok(site) = site {
+        request = request.header(SITE, display_string(&site));
+    }
+    let mut answer = request
+        .send(message)
+        .map_err(|e| format!("The Gage hub did not answer: {e}"))?;
+    let status = answer.status().as_u16();
+    let is_events = answer
+        .headers()
+        .get("Content-Type")
+        .and_then(|kind| kind.to_str().ok())
+        .is_some_and(|kind| kind.starts_with("text/event-stream"));
+    let body = answer
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("The answer of the Gage hub was not read: {e}"))?;
+    match status {
+        200 if is_events => Ok(last_event(&body)),
+        200 => Ok(one_line(&body)),
+        // A notification is taken and not answered.
+        202 | 204 => Ok(None),
+        // The hub says what to tell the user.
+        401 => Err(body),
+        status => Err(format!("The Gage hub answered {status}: {}", body.trim())),
+    }
+}
+
+/// `body` as one line, which is how a message is written to an agent, or
+/// `None` when it is empty.
+fn one_line(body: &str) -> Option<String> {
+    let body = body.trim();
+    if body.is_empty() {
+        return None;
+    }
+    // What is not JSON is passed as it is, for the agent to refuse.
+    let line =
+        serde_json::from_str::<Value>(body).map_or_else(|_| body.to_string(), |v| v.to_string());
+    Some(line.replace('\n', " "))
+}
+
+/// The message of the last event in `body`, which is a stream of events.
+fn last_event(body: &str) -> Option<String> {
+    let data = body.lines().filter_map(|line| line.strip_prefix("data:"));
+    data.filter_map(one_line).next_back()
+}
+
 /// The headers of a request of a coding agent: the token, and the name of
 /// this site, so that the hub knows which computer the agent is on.
 fn header_json(token: &str, site: Option<&str>) -> Value {
@@ -347,6 +471,18 @@ fn header_json(token: &str, site: Option<&str>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_is_written_to_an_agent_as_one_line() {
+        assert_eq!(one_line("  \n"), None);
+        assert_eq!(
+            one_line("{\n  \"id\": 1,\n  \"result\": {}\n}\n").as_deref(),
+            Some(r#"{"id":1,"result":{}}"#)
+        );
+        let events = "event: message\ndata: {\"id\": 1}\n\ndata: {\"id\": 2}\n\n";
+        assert_eq!(last_event(events).as_deref(), Some(r#"{"id":2}"#));
+        assert_eq!(last_event(""), None);
+    }
 
     #[test]
     fn the_headers_are_strings_by_name() {
