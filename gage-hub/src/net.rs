@@ -14,6 +14,8 @@
 //! run/invites/<digest>     a ticket that was made and not used, with when
 //!                          it expires
 //! data/sites/<key>         a computer that joined, by its key
+//! data/own-site.json       the computer of the hub as a site, when the hub
+//!                          copies its sessions
 //! ```
 //!
 //! A ticket is made by a command that the user runs, while the hub runs as
@@ -260,6 +262,36 @@ pub fn joined(root: &Path) -> io::Result<Vec<Joined>> {
     Ok(joined)
 }
 
+fn own_site_file(root: &Path) -> PathBuf {
+    root.join("data").join("own-site.json")
+}
+
+/// The computer of the hub that keeps its files under `root` as a site,
+/// when the hub copies its sessions. It is a site as those that joined
+/// are, and reaches the hub on its own computer, so it has not joined.
+pub fn own_site(root: &Path) -> Option<Joined> {
+    let json = fs::read(own_site_file(root)).ok()?;
+    serde_json::from_slice(&json).ok()
+}
+
+/// Keep the computer of the hub as a site, or with `None` that it is none,
+/// as a hub that copies no sessions of its computer has it.
+pub fn keep_own_site(root: &Path, site: Option<&Joined>) -> io::Result<()> {
+    let file = own_site_file(root);
+    match site {
+        Some(site) => {
+            if let Some(dir) = file.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            fs::write(file, serde_json::to_vec(site)?)
+        }
+        None => match fs::remove_file(file) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        },
+    }
+}
+
 /// Have the hub that keeps its files under `root` no longer answer the
 /// computer whose key starts with `key`. Returns the computer, or `None`
 /// when no one computer has such a key.
@@ -474,6 +506,27 @@ mod tests {
         assert_eq!(relay(root), None);
         // And again, when there is none to forget.
         keep_relay(root, None).unwrap();
+    }
+
+    #[test]
+    fn the_computer_of_the_hub_is_a_site_until_it_is_kept_as_none() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        assert_eq!(own_site(root), None);
+        let site = Joined {
+            key: "a".repeat(64),
+            name: "ada@box".to_string(),
+            site_id: Some("site-1".to_string()),
+            token_id: None,
+        };
+        keep_own_site(root, Some(&site)).unwrap();
+        assert_eq!(own_site(root), Some(site));
+        // It did not join, and is no use for other computers reaching the hub.
+        assert!(joined(root).unwrap().is_empty());
+        assert!(!has_others(root));
+        keep_own_site(root, None).unwrap();
+        assert_eq!(own_site(root), None);
+        keep_own_site(root, None).unwrap();
     }
 
     #[test]

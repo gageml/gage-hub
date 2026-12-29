@@ -160,9 +160,12 @@ pub fn tell(root: &Path) -> Result<Option<(Relay, bool)>, Problem> {
     let Some(account) = account(root) else {
         return Ok(None);
     };
-    let sites = net::joined(root)?.into_iter().map(|joined| Computer {
-        key: joined.key,
-        name: joined.name,
+    // The computer of the hub is a site too, when the hub copies its
+    // sessions.
+    let sites = net::own_site(root).into_iter().chain(net::joined(root)?);
+    let sites = sites.map(|site| Computer {
+        key: site.key,
+        name: site.name,
     });
     let keys = Keys {
         hub: Computer {

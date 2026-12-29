@@ -300,7 +300,7 @@ gage hub invite --address 203.0.113.5:7433
 
 ## `gage hub sites`
 
-List the computers that joined this hub.
+List the sites of this hub.
 
 ```shell
 gage hub sites
@@ -310,12 +310,20 @@ gage hub sites
 ╭────────────┬────────────┬──────────────────────────────────────╮
 │ Name       │ Key        │ Site                                 │
 ├────────────┼────────────┼──────────────────────────────────────┤
+│ ada@box    │ (this hub) │ 1f0c7a52-6d0e-4a61-9a0c-3a0f1d6b2c11 │
 │ ada@laptop │ 5dddae91b9 │ 9ac018ad-a0e8-4020-8224-aa450c70bc02 │
 ╰────────────┴────────────┴──────────────────────────────────────╯
 ```
 
-Use this to confirm that a computer joined. The computer of the hub itself is
-not in the list.
+A site is a place that sessions come from: a user account on a computer. The
+list has each computer that joined, and the hub's own computer when the hub runs
+a connector. That one is marked `(this hub)`. It has no key, since it reaches
+the hub on its own computer.
+
+Use this to confirm that a computer joined.
+
+You can't remove the hub's own computer with `gage hub remove`. To stop copying
+its sessions, run `gage hub install --no-connector` and restart the hub.
 
 ## `gage hub remove`
 

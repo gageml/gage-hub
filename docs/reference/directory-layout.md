@@ -63,6 +63,7 @@ creates it. A computer that has no hub has no `hub` directory.
 │   │   └── content/         the session, as its agent wrote it
 │   ├── last-deletion        when you last deleted your sessions
 │   ├── sites/               the computers that joined the hub
+│   ├── own-site.json        the hub's own computer as a site, when the hub runs a connector
 │   └── hub.db               your to-dos and labels
 ├── secrets/
 │   ├── key                  the key of the hub

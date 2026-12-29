@@ -232,17 +232,49 @@ fn check_not_joined() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What stands for the key of the hub's own computer in the list of sites.
+/// It reaches the hub on its own computer, and has no key that joined.
+const THIS_HUB: &str = "(this hub)";
+
+/// Keep whether the computer of the hub under `root` is a site, which it
+/// is when the hub copies its sessions. The hub then lists it, and tells
+/// the server of its relay of it, as of a computer that joined.
+fn keep_own_site(root: &Path, config: &Config, has_connector: bool) -> anyhow::Result<()> {
+    let site = if has_connector {
+        Some(gage_hub::net::Joined {
+            key: link::key()
+                .context("reading the key of this computer")?
+                .id(),
+            name: config.site().context("naming this site")?,
+            site_id: Some(site::id().context("reading the id of this site")?),
+            token_id: None,
+        })
+    } else {
+        None
+    };
+    gage_hub::net::keep_own_site(root, site.as_ref()).context("keeping the site of the hub")
+}
+
 fn sites() -> anyhow::Result<()> {
     let joined = gage_hub::net::joined(&root()).context("reading the computers that joined")?;
-    if joined.is_empty() {
-        println!("No joined sites");
-        return Ok(());
-    }
+    // The computer of the hub is a site as the others are, and is first.
+    let own = gage_hub::net::own_site(&root()).map(|site| {
+        [
+            site.name,
+            THIS_HUB.to_string(),
+            site.site_id.unwrap_or_default(),
+        ]
+    });
     let rows = joined.iter().map(|joined| {
         let site = joined.site_id.clone().unwrap_or_default();
         [joined.name.clone(), short(&joined.key).to_string(), site]
     });
-    table::print_names(["Name", "Key", "Site"], rows.collect());
+    let rows: Vec<_> = own.into_iter().chain(rows).collect();
+    if rows.is_empty() {
+        println!("No joined sites");
+        return Ok(());
+    }
+    table::print_names(["Name", "Key", "Site"], rows);
     Ok(())
 }
 
@@ -762,6 +794,7 @@ fn start(args: &StartArgs, version: &str) -> anyhow::Result<()> {
         gage_hub::log_to_terminal();
     }
     let hub = Hub::open(&root, version).with_context(|| format!("opening {}", root.display()))?;
+    keep_own_site(&root, &config, has_connector)?;
     let asked = args.listen.unwrap_or_else(|| listening(&root));
     let listener = TcpListener::bind(asked).map_err(|e| match e.kind() {
         ErrorKind::AddrInUse => guided(
