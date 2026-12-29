@@ -34,6 +34,7 @@ export default defineConfig({
             { text: "gage session", link: "/commands/session" },
             { text: "gage source", link: "/commands/source" },
             { text: "gage query", link: "/commands/query" },
+            { text: "gage mcp", link: "/commands/mcp" },
           ],
         },
         {

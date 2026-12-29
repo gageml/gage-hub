@@ -4,6 +4,7 @@ members = [
     "gage-connector",
     "gage-hub",
     "gage-hygiene",
+    "gage-mcp",
     "gage-query",
     "gage-session",
     "gage-store",

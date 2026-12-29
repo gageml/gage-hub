@@ -25,6 +25,7 @@ serde_json = { workspace = true }
 sha2 = "0.11"
 tabled = { version = "0.22", features = ["ansi"] }
 textwrap = "0.16"
+toml_edit = "0.25"
 ureq = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]

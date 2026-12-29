@@ -79,7 +79,7 @@ creates it. A computer that has no hub has no `hub` directory.
 :::note
 
 So far the hub uses `config/listen.json`, `data/sessions/`, `secrets/issued/`,
-and `cache/index/`.
+`cache/index/`, and `cache/results/`.
 The rest is where each thing goes when the hub has it.
 
 :::

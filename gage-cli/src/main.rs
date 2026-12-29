@@ -1,3 +1,5 @@
+use std::env;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -5,14 +7,17 @@ use gage_connector::client::Client;
 
 use crate::error::CliError;
 
+mod agent;
 mod checks;
 mod cmd_auth;
 mod cmd_hub;
+mod cmd_mcp;
 mod cmd_query;
 mod cmd_sessions;
 mod cmd_source;
 mod dialog;
 mod error;
+mod program;
 mod progress;
 mod server;
 mod stop;
@@ -37,6 +42,10 @@ struct Cli {
     /// that the help of a command lists only what that command takes.
     #[arg(long, env = "GAGE_SERVER", hide_env = true, value_name = "URL")]
     server: Option<String>,
+
+    /// What the agents on Windows give, where GAGE_HOME cannot be set
+    #[arg(long, value_name = "DIR", hide = true)]
+    gage_home: Option<PathBuf>,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -67,6 +76,12 @@ enum Command {
     /// help.
     Query(cmd_query::QueryArgs),
 
+    /// Manage Gage MCP
+    Mcp {
+        #[command(subcommand)]
+        command: cmd_mcp::McpCommand,
+    },
+
     /// Manage a hub on this computer
     ///
     /// A hub keeps the sessions of your computers and answers the queries
@@ -87,6 +102,10 @@ fn main() -> ExitCode {
     let matches = Cli::command().get_matches();
     error::set_command(command_path(&matches));
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    if let Some(home) = &cli.gage_home {
+        // SAFETY: no other thread was started yet
+        unsafe { env::set_var("GAGE_HOME", home) };
+    }
     exit_code(run(&cli))
 }
 
@@ -105,6 +124,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
     match command {
         Command::Session { command } => cmd_sessions::run(command, &client),
         Command::Query(args) => cmd_query::run(&client, args),
+        Command::Mcp { command } => cmd_mcp::run(command, &client),
         // These were run above, before a hub was asked.
         Command::Init | Command::Installed | Command::Hub { .. } | Command::Source { .. } => Ok(()),
     }

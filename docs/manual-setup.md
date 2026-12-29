@@ -103,6 +103,29 @@ MCP server you'll find your session history is referenced as second nature, as
 needed, in your sessions.
 
 Each harness has its own MCP install path. You can execute each manually or use
-xxx from Gage.
+`gage mcp install` from Gage.
 
-The following step installs Gage in Claude Code as an MCP server.
+First, check the status of Gage MCP on your system:
+
+```shell
+gage mcp status
+```
+
+If you haven't run `init` or otherwise installed Gage MCP, you will see issues.
+
+Install Gage MCP for your sources:
+
+```shell
+gage mcp install
+```
+
+To check the status, run `gage mcp status` again.
+
+Once Gage is installed for a harness, start a new session and ask about any
+session that you pushed to the hub earlier.
+
+> How many sessions are on the hub
+
+> Find something in a session I might not know about
+
+> I want to take up the work in the last session, what's next?

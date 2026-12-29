@@ -146,6 +146,12 @@ impl Store {
         &self.cache
     }
 
+    /// Where query results are kept for reading page by page. They hold
+    /// what the sessions say, and can be deleted.
+    pub fn results_dir(&self) -> PathBuf {
+        self.cache.join("results")
+    }
+
     /// The sessions held for the user with this id, from every site.
     pub fn sessions_of(&self, user_id: u64) -> Result<Vec<Held>, Error> {
         self.sessions.list(user_id)

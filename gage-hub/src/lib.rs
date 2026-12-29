@@ -2,8 +2,9 @@
 //!
 //! A hub is for one user, and runs on a computer of their own. It answers
 //! over HTTP at an address of its computer: `/v1/sessions` is what a
-//! connector sends sessions to, `/v1/query` is what runs SQL over them, and
-//! `/v1/status` is what `gage hub status` asks.
+//! connector sends sessions to, `/v1/query` is what runs SQL over them,
+//! `/v1/status` is what `gage hub status` asks, and `/mcp` is what an agent
+//! queries.
 //!
 //! Every request has to carry a token that the hub issued, as
 //! `Authorization: Bearer <token>`. A hub issues one to its own computer
@@ -155,7 +156,9 @@ impl Hub {
             .route_layer(of_user)
             .merge(gage_store::service(Arc::clone(&self.store)))
             .merge(gage_query::service(Arc::clone(&self.engine)));
-        Router::new().nest("/v1", v1)
+        Router::new()
+            .nest("/v1", v1)
+            .nest_service("/mcp", gage_mcp::service(Arc::clone(&self.engine)))
     }
 
     /// Answer at `listener` until the program is interrupted.
@@ -325,10 +328,17 @@ mod tests {
                 }
                 _ => {
                     let request = agent.post(&url);
-                    let query = serde_json::json!({"sql": "select 1", "format": "csv"});
+                    // What `/v1/query` takes, and what an agent asks `/mcp`.
+                    let body = match path {
+                        "/mcp" => serde_json::json!({
+                            "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {},
+                        }),
+                        _ => serde_json::json!({"sql": "select 1", "format": "csv"}),
+                    };
+                    let request = request.header("Accept", "application/json, text/event-stream");
                     match &bearer {
-                        Some(bearer) => request.header("Authorization", bearer).send_json(query),
-                        None => request.send_json(query),
+                        Some(bearer) => request.header("Authorization", bearer).send_json(body),
+                        None => request.send_json(body),
                     }
                 }
             };
@@ -339,6 +349,7 @@ mod tests {
             ("GET", "/v1/auth"),
             ("GET", "/v1/sessions"),
             ("POST", "/v1/query"),
+            ("POST", "/mcp"),
         ] {
             assert_eq!(status(method, path, None), 401, "{method} {path}");
             assert_eq!(status(method, path, Some("gage_other")), 401, "{path}");
