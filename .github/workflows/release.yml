@@ -160,10 +160,9 @@ jobs:
       - name: Build
         run: |
           # For now: has cargo say why it rebuilds what the cache holds
-          if [ "$RUNNER_OS" = Windows ]; then
-            export CARGO_LOG=cargo::core::compiler::fingerprint=info
-          fi
-          cargo build --release --locked --target "$TARGET" -p gage-cli
+          verbose=()
+          if [ "$RUNNER_OS" = Windows ]; then verbose=(-v); fi
+          cargo build --release --locked --target "$TARGET" -p gage-cli "${verbose[@]}"
 
       - name: Run
         run: |
