@@ -62,6 +62,11 @@ struct Cli {
     #[arg(long, value_name = "DIR", hide = true)]
     gage_home: Option<PathBuf>,
 
+    /// What the service on Windows gives: a variable of the shell that
+    /// installed it, which Windows does not give to what it starts
+    #[arg(long, value_name = "NAME=VALUE", hide = true)]
+    set: Vec<String>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -159,6 +164,10 @@ fn main() -> ExitCode {
     if let Some(home) = &cli.gage_home {
         // SAFETY: no other thread was started yet
         unsafe { env::set_var("GAGE_HOME", home) };
+    }
+    for (name, value) in cli.set.iter().filter_map(|set| set.split_once('=')) {
+        // SAFETY: no other thread was started yet
+        unsafe { env::set_var(name, value) };
     }
     let result = run(&cli);
     // The hub that this computer joined is told that the program ends.
@@ -324,6 +333,28 @@ mod tests {
         assert!(!parse(&["--hub", "--empty"]));
         assert!(parse(&["-H"]));
         assert!(!parse(&["--stored"]));
+    }
+
+    #[test]
+    fn a_service_is_given_variables_before_its_command() {
+        let args = [
+            "--set",
+            "GAGE_HOME=C:\\my gage",
+            "hub",
+            "start",
+            "--service",
+        ];
+        assert!(parses(&args));
+        let args = [
+            "--set",
+            "A=1",
+            "--set",
+            "B=2",
+            "connector",
+            "start",
+            "--service",
+        ];
+        assert!(parses(&args));
     }
 
     #[test]

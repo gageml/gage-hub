@@ -1338,6 +1338,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "ureq",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

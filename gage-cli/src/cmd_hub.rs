@@ -530,7 +530,7 @@ fn listening(root: &Path) -> SocketAddr {
 
 /// Where the output of a hub that runs as a service goes, on a system
 /// whose service manager does not keep it.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub fn log_path() -> PathBuf {
     root().join("run").join("hub.log")
 }
@@ -788,13 +788,13 @@ pub fn url() -> String {
 
 /// Where to look for what a hub that runs as a service logged, as what
 /// follows `For more information,` or `Otherwise`.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn service_log() -> String {
     format!("see {}", log_path().display())
 }
 
 /// systemd keeps what the service logs.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn service_log() -> String {
     "run 'journalctl --user -u gage-hub'".to_string()
 }
@@ -953,6 +953,9 @@ fn start(args: &StartArgs, version: &str) -> anyhow::Result<()> {
     let is_direct = !args.no_direct && (args.direct || config.hub.direct);
     check_reachable(&root, is_direct)?;
     if args.service {
+        // The task has no console that keeps what the hub logs.
+        #[cfg(windows)]
+        service::log_to(&log_path()).context("opening the log")?;
         gage_hub::log_as_service();
     } else {
         gage_hub::log_to_terminal();

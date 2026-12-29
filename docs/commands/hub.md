@@ -21,10 +21,8 @@ gage hub install [--connector] [--new | --days <N>] [--yes]
 ```
 
 The service runs for your user, in the background, from each login on. Gage uses
-systemd on Linux and launchd on macOS. Neither needs an administrator.
-
-Windows is not supported yet. Run the hub with `gage hub start --foreground`
-there.
+systemd on Linux, launchd on macOS, and Task Scheduler on Windows. None needs an
+administrator.
 
 Installing does not start the hub. Run `gage hub start` next.
 
@@ -106,7 +104,8 @@ one to this computer when it starts. See
 
 When the hub runs in the foreground you can see its logged output. A hub that
 runs as a service logs only what goes wrong: to the journal on Linux
-(`journalctl --user -u gage-hub`), and to `~/.gage/hub/run/hub.log` on macOS.
+(`journalctl --user -u gage-hub`), and to `~/.gage/hub/run/hub.log` on macOS and
+Windows.
 
 For example:
 

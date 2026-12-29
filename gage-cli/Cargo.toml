@@ -41,6 +41,15 @@ libc = "0.2"
 service-manager = "0.11"
 
 [target.'cfg(windows)'.dependencies]
+# Task Scheduler, which keeps the hub and the connector running.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security_Authentication_Identity",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_TaskScheduler",
+    "Win32_System_Variant",
+] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Console",

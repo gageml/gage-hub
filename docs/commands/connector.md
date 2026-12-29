@@ -25,7 +25,7 @@ gage connector install [--new | --days <N>] [--yes]
 ```
 
 The service runs for your user, in the background, from each login on. Gage uses
-systemd on Linux and launchd on macOS. Windows is not supported yet.
+systemd on Linux, launchd on macOS, and Task Scheduler on Windows.
 
 Installing does not start the connector. Run `gage connector start` next.
 
@@ -57,7 +57,7 @@ loginctl enable-linger
 
 A connector that runs as a service writes only what goes wrong: to the journal
 on Linux (`journalctl --user -u gage-connector`), and to
-`~/.gage/connector/run/connector.log` on macOS.
+`~/.gage/connector/run/connector.log` on macOS and Windows.
 
 ## `gage connector uninstall`
 

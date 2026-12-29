@@ -201,7 +201,7 @@ impl Shows for Quiet {
 
 /// Where the output of a connector that runs as a service goes, on a
 /// system whose service manager does not keep it.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub fn log_path() -> std::path::PathBuf {
     gage_connector::site::root()
         .join("run")
@@ -210,13 +210,13 @@ pub fn log_path() -> std::path::PathBuf {
 
 /// Where to look for what a connector that runs as a service logged, as
 /// what follows `For more information,`.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn service_log() -> String {
     format!("see {}", log_path().display())
 }
 
 /// systemd keeps what the service logs.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn service_log() -> String {
     "run 'journalctl --user -u gage-connector'".to_string()
 }
@@ -451,6 +451,9 @@ fn start(client: &Client, args: &StartArgs, version: &str) -> anyhow::Result<()>
     }
     let is_service = args.service;
     if is_service {
+        // The task has no console that keeps what the connector logs.
+        #[cfg(windows)]
+        service::log_to(&log_path()).context("opening the log")?;
         // Why a request did not reach a hub on another computer is logged.
         gage_hub::log_as_service();
     } else {

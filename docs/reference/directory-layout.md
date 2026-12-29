@@ -73,7 +73,7 @@ creates it. A computer that has no hub has no `hub` directory.
 │   ├── index/               the index that queries run over
 │   └── results/             the results of queries, for reading by the page
 └── run/
-    ├── hub.log              what a hub that runs as a service logs (macOS)
+    ├── hub.log              what a hub that runs as a service logs (macOS, Windows)
     ├── listening.json       where the hub listens now
     ├── relayed.json         how the hub stands with its relay
     └── invites/             the tickets that were made and not yet used
@@ -110,7 +110,7 @@ or sends sessions creates it.
 │   └── summaries/           the title and the size of each session that was listed
 └── run/
     ├── lock                 held by the connector while it runs
-    ├── connector.log        what a connector that runs as a service logs (macOS)
+    ├── connector.log        what a connector that runs as a service logs (macOS, Windows)
     └── activity.json        what the connector is doing, for `gage connector status`
 ```
 

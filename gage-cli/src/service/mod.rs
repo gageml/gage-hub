@@ -1,7 +1,8 @@
 //! The background services: the `hub start` command and the `connector
 //! start` command, each kept running for this user alone by what the
-//! operating system has for that. It is systemd on Linux and launchd on
-//! macOS. Other systems have none yet.
+//! operating system has for that. It is systemd on Linux, launchd on
+//! macOS, and Task Scheduler on Windows, whose own services are for the
+//! whole computer and need an administrator. Other systems have none.
 //!
 //! A unit is one of the two. Its `install` installs the service for a
 //! program, in place of an earlier one, to run from each login on. It is
@@ -13,6 +14,8 @@
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod windows;
 
 use std::env;
 
@@ -22,6 +25,8 @@ use gage_connector::error::guided;
 use linux as system;
 #[cfg(target_os = "macos")]
 use macos as system;
+#[cfg(windows)]
+use windows as system;
 
 /// What the user can have set to say where things are. The service manager
 /// does not run the user's shell, so the service is given what is set now.
@@ -42,7 +47,7 @@ pub enum State {
 
 /// Those of the variables that are set, with their values.
 #[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
+    not(any(target_os = "linux", target_os = "macos", windows)),
     expect(dead_code, reason = "for the systems that have a service")
 )]
 fn variables() -> Vec<(&'static str, String)> {
@@ -53,6 +58,8 @@ fn variables() -> Vec<(&'static str, String)> {
 }
 
 pub use system::{CONNECTOR, HUB, is_available};
+#[cfg(windows)]
+pub use windows::log_to;
 
 /// The error of a system that cannot keep `what` running in the background,
 /// as `the hub`. `foreground` is the command that runs it in a terminal.
@@ -114,7 +121,7 @@ fn lingers() -> bool {
 }
 
 /// A system that has nothing to keep the hub running with.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod system {
     use std::path::{Path, PathBuf};
 
