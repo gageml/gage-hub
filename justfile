@@ -17,16 +17,12 @@ run *args:
 build-release:
     cargo build --locked --release -p gage-cli
 
-# Install a release version to ~/.local/bin
-install-bin: build-release
-    install -Dm755 -t "$HOME/.local/bin" target/release/gage
-
 # Built with the local profile (see Cargo.toml), which builds in a few
 # seconds after a change. It is not what is distributed.
 #
 
-# Install a quickly built version to ~/.local/bin
-install-local:
+# Install gage to ~/.local/bin
+install-bin:
     cargo build --locked --profile local -p gage-cli
     install -Dm755 -t "$HOME/.local/bin" target/local/gage
 

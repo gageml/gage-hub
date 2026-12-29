@@ -45,7 +45,7 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
-# A build to install on your own computer and try: `just install-local`. It
+# A build to install on your own computer and try: `just install-bin`. It
 # is optimized as the distributed binary is, but each crate is built in
 # parts at once, and the program is not optimized as a whole when it is
 # linked. It is larger and a little slower, and builds in a few seconds
