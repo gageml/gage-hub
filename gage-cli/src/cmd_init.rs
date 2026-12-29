@@ -44,7 +44,7 @@ use crate::dialog::{self, DialogError, DialogResult, count};
 use crate::error::CliError;
 use crate::link::{self, Joined};
 use crate::pick;
-use crate::progress::{self, Indicator};
+use crate::progress::Indicator;
 use crate::service;
 use crate::table::{StatusLine, Tone};
 
@@ -70,42 +70,98 @@ pub fn run(args: &InitArgs) -> Result<(), CliError> {
     dialog::run(title, || set_up(args))
 }
 
-/// What the install script runs once the program is in place.
+/// What to do next, as the upgrade of a computer that is set up ends.
+const MODIFY: &str = "Run 'gage init' to modify settings.";
+
+/// What the install script runs once the program is in place. A computer
+/// that was never set up is set up. One that is set up is told what runs,
+/// and asked before anything is restarted or changed.
 pub fn installed(version: &str) -> Result<(), CliError> {
-    if !is_set_up()? {
-        // An install that is piped to a shell has no terminal to ask in.
-        if io::stdin().is_terminal() && io::stdout().is_terminal() {
+    // An install that is piped to a shell has no terminal to ask in.
+    let is_asked = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let Some(place) = role()? else {
+        if is_asked {
             return run(&InitArgs::default());
         }
         println!("Gage is installed. Run 'gage init' to set it up.");
         return Ok(());
+    };
+    if !is_asked {
+        println!("Gage {version} is installed.");
+        println!("{MODIFY}");
+        return Ok(());
     }
-    // The services run the program as it was before.
-    let restarted = progress::busy("Restarting Gage", || -> anyhow::Result<bool> {
-        let hub = cmd_hub::restart_if_running()?;
-        let connector = cmd_connector::restart_if_running()?;
-        Ok(hub || connector)
-    })?;
-    println!("{}", upgraded(version, restarted));
-    println!("Run 'gage init' to modify settings.");
-    // What an earlier Gage gave an agent is brought up to date.
-    for agent in agent::installed() {
-        if matches!(agent.has_gage(), Has::Other(_))
-            && let Err(e) = agent.add_server()
-        {
-            eprintln!("Gage MCP was not updated in {}: {e:#}", agent.label());
-        }
-    }
-    Ok(())
+    let title = format!("Gage {version} is installed");
+    dialog::run(&title, || upgrade(place, version))
 }
 
-/// What a computer that is set up is told once the program was replaced.
-/// `is_running` is whether Gage runs in the background as the new program.
-fn upgraded(version: &str, is_running: bool) -> String {
+/// Tell the user of a computer that is set up what runs in the background,
+/// and restart it as this program when they agree. What an earlier Gage
+/// gave the agents is brought up to date with it.
+fn upgrade(place: Place, version: &str) -> Result<DialogResult, DialogError> {
+    let hub = step("Checking the hub", || hub_name(place));
+    dialog::log::info(role_line(place, hub.as_ref()))?;
+    let is_running = match place {
+        Place::Here => cmd_hub::is_service_running(),
+        Place::Elsewhere => cmd_connector::is_service_running(),
+    };
+    // The connector says which version it runs as, also in a hub.
+    let running = Activity::load().ok().flatten().map(|said| said.version);
+    let running = running.filter(|_| is_running);
+    let outdated: Vec<Agent> = agent::installed()
+        .into_iter()
+        .filter(|agent| matches!(agent.has_gage(), Has::Other(_)))
+        .collect();
+    let is_current = running.as_deref() == Some(version);
     if is_running {
-        format!("Gage {version} is installed and running.")
+        dialog::log::info(running_line(running.as_deref(), version))?;
+    }
+    let is_restarted = is_running && !is_current;
+    if !is_restarted && outdated.is_empty() {
+        return Ok(MODIFY.into());
+    }
+    let question = if is_restarted {
+        "Restart Gage now to use the new version?"
     } else {
-        format!("Gage {version} is installed.")
+        "Update Gage in your coding agents now?"
+    };
+    if !cli::confirm(question).initial_value(true).interact()? {
+        return Ok(MODIFY.into());
+    }
+    let mut outcome = Outcome::default();
+    if is_restarted {
+        step("Restarting Gage", || -> anyhow::Result<()> {
+            cmd_hub::restart_if_running()?;
+            cmd_connector::restart_if_running()?;
+            Ok(())
+        })?;
+        outcome.changes.push(format!("Restarted Gage as {version}"));
+    }
+    let (updated, failed) = step("Configuring Gage", || give_hub_to(&outdated));
+    if !updated.is_empty() {
+        let agents = labels(&updated);
+        outcome.changes.push(format!("Updated Gage in {agents}"));
+    }
+    outcome.problems.extend(failed);
+    outcome.show()?;
+    Ok(MODIFY.into())
+}
+
+/// What the user is told of the Gage that runs in the background, which
+/// says that it is version `running` when it says, as this program of
+/// version `version` was installed.
+fn running_line(running: Option<&str>, version: &str) -> String {
+    match running {
+        Some(running) if running == version => {
+            format!("Gage {version} is running in the background.")
+        }
+        Some(running) => format!(
+            "Gage {running} is running in the background. It keeps running until it is \
+             restarted."
+        ),
+        None => "An earlier Gage is running in the background. It keeps running until it is \
+                 restarted."
+            .to_string(),
     }
 }
 
@@ -1130,12 +1186,13 @@ mod tests {
     }
 
     #[test]
-    fn an_upgrade_says_which_version_is_installed_and_whether_it_runs() {
-        assert_eq!(
-            upgraded("0.6.0", true),
-            "Gage 0.6.0 is installed and running."
-        );
-        assert_eq!(upgraded("0.6.0", false), "Gage 0.6.0 is installed.");
+    fn an_upgrade_says_what_runs_in_the_background() {
+        let same = running_line(Some("0.6.1"), "0.6.1");
+        assert_eq!(same, "Gage 0.6.1 is running in the background.");
+        let earlier = running_line(Some("0.6.0"), "0.6.1");
+        assert!(earlier.starts_with("Gage 0.6.0 is running"), "{earlier}");
+        assert!(earlier.ends_with("until it is restarted."), "{earlier}");
+        assert!(running_line(None, "0.6.1").starts_with("An earlier Gage"));
     }
 
     #[test]
