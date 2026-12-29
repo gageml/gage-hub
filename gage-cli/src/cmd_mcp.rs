@@ -155,18 +155,18 @@ pub fn report(client: &Client) -> Report {
     };
     for agent in installed {
         let fix = || Some(format!("gage mcp install {}", agent.name()));
-        lines.push(match agent.has_hub(client.server()) {
+        lines.push(match agent.has_gage() {
             Has::This => row(agent.label(), "Installed".to_string(), Level::Ok, None),
             // What an agent that the user left out has is theirs to keep.
             Has::Other(what) if !is_chosen(agent) => StatusLine::Row(StatusRow {
                 label: agent.label().to_string(),
-                value: format!("Installed for another hub: {what} (not in connect.sources)"),
+                value: format!("Out of date: {what} (not in connect.sources)"),
                 tone: None,
                 fix: None,
             }),
             Has::Other(what) => {
                 worst = Level::Problem;
-                let value = format!("Installed for another hub: {what}");
+                let value = format!("Out of date: {what}");
                 row(agent.label(), value, Level::Problem, fix())
             }
             Has::No if !is_chosen(agent) => StatusLine::Row(StatusRow {
@@ -218,7 +218,7 @@ fn install(client: &Client, args: &AgentArgs) -> Result<DialogResult, DialogErro
     for agent in &chosen {
         let spinner = cli::spinner();
         spinner.start(format!("Installing Gage MCP in {}", agent.label()));
-        let added = agent.add_server(client.server());
+        let added = agent.add_server();
         spinner.clear();
         // What worked is in the count at the end. What did not is said.
         if let Err(e) = added {

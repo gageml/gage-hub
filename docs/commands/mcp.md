@@ -48,6 +48,9 @@ The hub has to be running. See [`gage hub start`](hub).
 
 ### What it changes
 
+Each agent gets one entry named `gage`, which tells it to run
+[`gage mcp serve`](#gage-mcp-serve) as a local server:
+
 | Agent       | Change                                                            |
 | ----------- | ----------------------------------------------------------------- |
 | Claude Code | Runs `claude mcp add-json --scope user gage …`                    |
@@ -60,19 +63,9 @@ The hub has to be running. See [`gage hub start`](hub).
 | Pi          | Writes `mcpServers.gage` in `~/.pi/agent/mcp.json`                |
 | Antigravity | Writes `mcpServers.gage` in `~/.gemini/config/mcp_config.json`    |
 
-The token is never written to an agent's settings. There are two ways an agent
-gets it:
-
-- **Claude Code and Codex** reach the hub over HTTP. Their settings hold the
-  hub's address and a command, `gage mcp headers`, which the agent runs to get
-  your token each time it connects.
-- **Every other agent** runs Gage as a local server,
-  [`gage mcp serve`](#gage-mcp-serve). Gage passes what the agent asks to the
-  hub and sends the token itself.
-
-See [Authentication](../topics/authentication).
-
-Codex needs version 0.148 or later.
+An agent's settings hold only that command. They never hold your token or the
+hub's address, so nothing has to be installed again when the hub moves. See
+[Authentication](../topics/authentication).
 
 The rest of an agent's settings file stays as it is. Gage does not change a
 settings file that has comments in it, since writing it would lose them. It
@@ -113,8 +106,9 @@ When something is wrong, the command shows what to run to fix it and ends with
 An agent that you left out in [`gage init`](init) is listed as not installed,
 and is not counted as a problem.
 
-If you start the hub at another address, run `gage mcp install` again. An agent
-keeps the address it was given.
+An agent that an earlier version of Gage gave the hub's address is listed as out
+of date. Run `gage mcp install` for it. `gage init` and an upgrade do this for
+you.
 
 ## `gage mcp serve`
 

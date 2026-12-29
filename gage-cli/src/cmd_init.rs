@@ -89,6 +89,14 @@ pub fn installed() -> Result<(), CliError> {
     if restarted {
         println!("Gage is restarted");
     }
+    // What an earlier Gage gave an agent is brought up to date.
+    for agent in agent::installed() {
+        if matches!(agent.has_gage(), Has::Other(_))
+            && let Err(e) = agent.add_server()
+        {
+            eprintln!("Gage MCP was not updated in {}: {e:#}", agent.label());
+        }
+    }
     Ok(())
 }
 
@@ -331,7 +339,7 @@ fn set_up(args: &InitArgs) -> Result<DialogResult, DialogError> {
 
     let client = Client::new(&url);
     let agents = agents_of(&chosen);
-    let (added, failed) = step("Configuring Gage", || give_hub_to(&client, &agents));
+    let (added, failed) = step("Configuring Gage", || give_hub_to(&agents));
     if !added.is_empty() {
         let agents = labels(&added);
         outcome.changes.push(format!("Added Gage to {agents}"));
@@ -601,7 +609,7 @@ fn leave(hub: Option<HubName>) -> Result<DialogResult, DialogError> {
                 "Press Ctrl+C there to stop it, and run 'gage init' again.",
             ));
         }
-        let has_hub = |agent: &Agent| agent.has_hub(&joined.url()) == Has::This;
+        let has_hub = |agent: &Agent| agent.has_gage() != Has::No;
         let agents = agent::installed().into_iter().filter(has_hub);
         let removed: Vec<Agent> = agents
             .filter(|agent| agent.remove_server().is_ok())
@@ -940,17 +948,17 @@ fn agents_of(chosen: &[Candidate]) -> Vec<Agent> {
     agents
 }
 
-/// Give the hub of `client` to each of `agents` that does not have it.
+/// Give Gage to each of `agents` that does not have it as this program.
 /// Returns the agents that were given it, and what to tell the user of
 /// those for which that failed. A failure does not stop setup, since
 /// copying works without it.
-fn give_hub_to(client: &Client, agents: &[Agent]) -> (Vec<Agent>, Vec<String>) {
+fn give_hub_to(agents: &[Agent]) -> (Vec<Agent>, Vec<String>) {
     let (mut added, mut failed) = (Vec::new(), Vec::new());
     for agent in agents {
-        if agent.has_hub(client.server()) == Has::This {
+        if agent.has_gage() == Has::This {
             continue;
         }
-        match agent.add_server(client.server()) {
+        match agent.add_server() {
             Ok(()) => added.push(*agent),
             Err(e) => failed.push(format!("{} cannot use Gage: {e:#}", agent.label())),
         }

@@ -1,11 +1,10 @@
 //! The coding agents as clients of Gage: adding the hub to them as an MCP
 //! server, so that they can search the user's sessions.
 //!
-//! The settings of an agent never hold the token of this computer. Claude
-//! Code and Codex reach the hub over HTTP, and run a command of this
-//! program for the header with the token. Every other agent runs this
-//! program as a local server, `gage mcp serve`, which passes what the
-//! agent asks to the hub and sends the token itself.
+//! Every agent runs this program as a local server, `gage mcp serve`,
+//! which passes what the agent asks to the hub and sends the token of this
+//! computer itself. So the settings of an agent hold a command, and never
+//! the token or where the hub is.
 
 use std::env;
 use std::fs;
@@ -44,13 +43,13 @@ pub enum Agent {
     Antigravity,
 }
 
-/// Whether an agent has the hub.
+/// Whether an agent has Gage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Has {
-    /// It has the hub that was asked about.
+    /// It runs this program as its server.
     This,
-    /// It has Gage, and not as it is set up now: another hub, or another
-    /// program. What it has is said.
+    /// It has Gage in another way: an address that an earlier Gage gave
+    /// it, or another program. What it has is said.
     Other(String),
     No,
 }
@@ -104,26 +103,23 @@ impl Agent {
             .any(|name| program::find(name).is_some())
     }
 
-    /// Add the hub at `server` for this user, so that every project has it,
-    /// in place of one added before.
-    pub fn add_server(self, server: &str) -> anyhow::Result<()> {
+    /// Add Gage for this user, so that every project has it, in place of
+    /// what was added before.
+    pub fn add_server(self) -> anyhow::Result<()> {
         let gage = env::current_exe().context("finding this program")?;
-        let home = named_home()?;
-        let home = home.as_deref();
+        let command = serve_command(&gage, named_home()?.as_deref())?;
         match self {
             Self::Claude => {
                 // `claude mcp add-json` may refuse a name that is taken. The
                 // removal fails when no server was added before, which is
                 // the state the add needs.
                 self.remove_named(&["mcp", "remove", "--scope", "user"])?;
-                let config = server_config(&gage, server, home)?.to_string();
+                let config = claude_entry(&command).to_string();
                 let args = ["mcp", "add-json", "--scope", "user", SERVER_NAME, &config];
                 self.checked(&args.map(str::to_string))
             }
-            Self::Codex => self.add_to_codex(&gage, server, home),
-            Self::Grok => add_to_toml(&self.config()?, &serve_command(&gage, home)?),
+            Self::Codex | Self::Grok => add_to_toml(&self.config()?, &command),
             agent => {
-                let command = serve_command(&gage, home)?;
                 for path in agent.configs()? {
                     add_to_json(&path, agent.servers_key(), &agent.entry(&command))?;
                 }
@@ -133,7 +129,7 @@ impl Agent {
     }
 
     /// Run the command of the agent that removes a server, for the name
-    /// that the hub has there. It fails for a name that is not there, which
+    /// that Gage has there. It fails for a name that is not there, which
     /// is as good.
     fn remove_named(self, command: &[&str]) -> anyhow::Result<()> {
         let args: Vec<_> = command
@@ -145,23 +141,8 @@ impl Agent {
         Ok(())
     }
 
-    /// Add the hub to the config of Codex, whose `mcp add` has no option
-    /// for a command that gives headers.
-    fn add_to_codex(self, gage: &Path, server: &str, home: Option<&Path>) -> anyhow::Result<()> {
-        let output = self.run(&["--version".to_string()])?;
-        let version = String::from_utf8_lossy(&output.stdout);
-        if !can_run_headers_command(&version) {
-            bail!(
-                "version 0.{CODEX_MINOR} or later is needed, and this is {}",
-                version.trim()
-            );
-        }
-        let headers = headers_command(gage, server, home)?;
-        add_to_codex_config(&codex_config()?, server, &headers)
-    }
-
-    /// Remove the hub. One that was not added is as good as removed, which
-    /// the commands of the agents call a failure.
+    /// Remove Gage. What was not added is as good as removed, which the
+    /// commands of the agents call a failure.
     pub fn remove_server(self) -> anyhow::Result<()> {
         match self {
             Self::Claude => self.remove_named(&["mcp", "remove", "--scope", "user"]),
@@ -183,23 +164,19 @@ impl Agent {
         }
     }
 
-    /// Whether the settings of the agent have the hub at `server`.
-    pub fn has_hub(self, server: &str) -> Has {
-        let wanted = format!("{server}/mcp");
+    /// Whether the settings of the agent have Gage, and as this program.
+    pub fn has_gage(self) -> Has {
         match self {
             Self::Claude => {
                 let entry = claude_config().and_then(|path| json_entry(&path, "mcpServers"));
-                over_http(entry.as_ref().and_then(|e| e.get("url")?.as_str()), &wanted)
+                as_program(entry.as_ref().and_then(command_of).as_deref())
             }
-            Self::Codex => {
-                let url = toml_entry(self.config().ok().as_deref(), "url");
-                over_http(url.as_deref(), &wanted)
-            }
-            Self::Grok => {
-                let command = toml_entry(self.config().ok().as_deref(), "command");
-                // One that an earlier Gage added reaches a hub by its address.
-                let url = toml_entry(self.config().ok().as_deref(), "url");
-                as_program(command.or(url).as_deref())
+            Self::Codex | Self::Grok => {
+                let path = self.config().ok();
+                let command = toml_entry(path.as_deref(), "command");
+                // What an earlier Gage added reaches a hub by its address.
+                let url = || toml_entry(path.as_deref(), "url");
+                as_program(command.or_else(url).as_deref())
             }
             agent => {
                 let Ok(paths) = agent.configs() else {
@@ -324,27 +301,18 @@ impl Agent {
     }
 }
 
-/// Whether an agent that reaches a hub over HTTP at `url` has the one that
-/// is `wanted`.
-fn over_http(url: Option<&str>, wanted: &str) -> Has {
-    match url {
-        Some(url) if url == wanted => Has::This,
-        Some(url) => Has::Other(url.to_string()),
-        None => Has::No,
-    }
-}
-
-/// Whether an agent that runs `command` for Gage runs this program.
+/// Whether an agent that runs `command` for Gage runs this program, or
+/// another copy of it that is there, as one that was built from source
+/// beside one that was installed.
 fn as_program(command: Option<&str>) -> Has {
     let Some(command) = command else {
         return Has::No;
     };
-    let this = env::current_exe().ok();
-    let is_this = this.is_some_and(|this| {
-        let same = |path: &Path| path.canonicalize().ok();
-        same(Path::new(command)).is_some_and(|command| Some(command) == same(&this))
-    });
-    if is_this {
+    let path = Path::new(command);
+    let is_gage = path
+        .file_stem()
+        .is_some_and(|name| name == env!("CARGO_BIN_NAME"));
+    if is_gage && path.is_file() {
         Has::This
     } else {
         Has::Other(command.to_string())
@@ -383,6 +351,14 @@ fn serve_command(gage: &Path, home: Option<&Path>) -> anyhow::Result<Vec<String>
     }
     command.extend(SERVE.map(str::to_string));
     Ok(command)
+}
+
+/// What Claude Code keeps for a local server that is run as `command`.
+fn claude_entry(command: &[String]) -> Value {
+    let (program, args) = command
+        .split_first()
+        .map_or((None, &[][..]), |(program, args)| (Some(program), args));
+    json!({"type": "stdio", "command": program, "args": args})
 }
 
 /// The entry of the hub in the JSON file at `path`, under `key`, when it
@@ -483,6 +459,7 @@ fn add_to_toml(path: &Path, command: &[String]) -> anyhow::Result<()> {
     config::edit(path, |document| {
         let entry = server_entry(document)?;
         entry.remove("url");
+        entry.remove("http_headers_helper");
         entry.remove("bearer_token_file");
         entry.insert("command", value(program));
         entry.insert("args", value(args.iter().collect::<Array>()));
@@ -524,22 +501,6 @@ fn codex_config() -> anyhow::Result<PathBuf> {
     Ok(home.join("config.toml"))
 }
 
-/// The first minor version of Codex 0 that can run a command for headers.
-/// Earlier ones ignore the setting, and would be refused by the hub.
-const CODEX_MINOR: u32 = 148;
-
-/// Whether the Codex that says `version`, such as `codex-cli 0.178.0`, can
-/// run a command for headers.
-fn can_run_headers_command(version: &str) -> bool {
-    let number = version.split_whitespace().last().unwrap_or_default();
-    let mut parts = number.split('.').map(|part| part.parse::<u32>().ok());
-    match (parts.next().flatten(), parts.next().flatten()) {
-        (Some(0), Some(minor)) => minor >= CODEX_MINOR,
-        (Some(_), _) => true,
-        (None, _) => false,
-    }
-}
-
 /// The Gage home that this program was told to use in place of the one it
 /// has otherwise, when it was told. An agent is told the same, since it
 /// runs the command for the headers with few of its own variables, or with
@@ -551,17 +512,6 @@ fn named_home() -> anyhow::Result<Option<PathBuf>> {
         )),
         None => Ok(None),
     }
-}
-
-/// Put the hub in the Codex config at `path`. What else the user or Codex
-/// has set for it is kept, such as which tools need no approval.
-fn add_to_codex_config(path: &Path, server: &str, headers: &str) -> anyhow::Result<()> {
-    config::edit(path, |document| {
-        let entry = server_entry(document)?;
-        entry.insert("url", value(format!("{server}/mcp")));
-        entry.insert("http_headers_helper", value(headers));
-        Ok(())
-    })
 }
 
 /// The section of the hub in the config `document` of an agent that keeps
@@ -595,122 +545,9 @@ fn remove_from_config(path: &Path) -> anyhow::Result<()> {
     })
 }
 
-/// The shell command that prints the headers of a request to the hub at
-/// `server`: `mcp headers` of this program, with the Gage home `home` when
-/// one is named. An agent runs it, so its settings never hold the token.
-fn headers_command(gage: &Path, server: &str, home: Option<&Path>) -> anyhow::Result<String> {
-    let gage = gage
-        .to_str()
-        .with_context(|| format!("{} is not UTF-8", gage.display()))?;
-    let command = |arguments: &str| {
-        format!(
-            "{} --server {} {arguments}",
-            shell_quote(gage),
-            shell_quote(server)
-        )
-    };
-    let Some(home) = home else {
-        return Ok(command("mcp headers"));
-    };
-    let home = home
-        .to_str()
-        .with_context(|| format!("{} is not UTF-8", home.display()))?;
-    if cfg!(windows) {
-        // The shell of Windows cannot set a variable for one command.
-        return Ok(command(&format!(
-            "--gage-home {} mcp headers",
-            shell_quote(home)
-        )));
-    }
-    Ok(format!(
-        "GAGE_HOME={} {}",
-        shell_quote(home),
-        command("mcp headers")
-    ))
-}
-
-/// What Claude Code keeps about the hub. It names the command that gives
-/// the token and never holds the token itself.
-fn server_config(gage: &Path, server: &str, home: Option<&Path>) -> anyhow::Result<Value> {
-    Ok(json!({
-        "type": "http",
-        "url": format!("{server}/mcp"),
-        "headersHelper": headers_command(gage, server, home)?,
-    }))
-}
-
-/// `text` as one word of a shell command.
-#[cfg(windows)]
-fn shell_quote(text: &str) -> String {
-    // The shell is cmd.exe for one agent and bash for another. Both take
-    // this, and Windows takes either slash. A path cannot have a quotation
-    // mark.
-    format!("\"{}\"", text.replace('\\', "/"))
-}
-
-/// `text` as one word of a shell command.
-#[cfg(unix)]
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(unix)]
-    #[test]
-    fn the_command_for_the_headers_is_one_word_for_each_part() {
-        let gage = Path::new("/opt/my apps/it's");
-        assert_eq!(
-            headers_command(gage, "http://h:1", None).unwrap(),
-            r"'/opt/my apps/it'\''s' --server 'http://h:1' mcp headers"
-        );
-        assert_eq!(
-            headers_command(gage, "http://h:1", Some(Path::new("/my gage"))).unwrap(),
-            r"GAGE_HOME='/my gage' '/opt/my apps/it'\''s' --server 'http://h:1' mcp headers"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn claude_is_given_the_address_and_the_command_and_no_token() {
-        let config = server_config(Path::new("/bin/gage"), "http://h:1", None).unwrap();
-        assert_eq!(
-            config,
-            json!({
-                "type": "http",
-                "url": "http://h:1/mcp",
-                "headersHelper": "'/bin/gage' --server 'http://h:1' mcp headers",
-            })
-        );
-    }
-
-    #[test]
-    fn codex_is_given_the_hub_and_keeps_what_else_it_has() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        fs::write(
-            &path,
-            "model = \"x\"\n\n[mcp_servers.other]\ncommand = \"y\"\n",
-        )
-        .unwrap();
-        add_to_codex_config(&path, "http://h:1", "gage mcp headers").unwrap();
-        let text = fs::read_to_string(&path).unwrap();
-        assert!(text.contains("model = \"x\""), "{text}");
-        assert!(text.contains("[mcp_servers.other]"), "{text}");
-        assert!(
-            text.contains(
-                "[mcp_servers.gage]\nurl = \"http://h:1/mcp\"\nhttp_headers_helper = \"gage mcp \
-                 headers\"\n"
-            ),
-            "{text}"
-        );
-        remove_from_config(&path).unwrap();
-        let text = fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("gage"), "{text}");
-        assert!(text.contains("[mcp_servers.other]"), "{text}");
-    }
 
     #[test]
     fn an_agent_is_given_this_program_to_run_as_a_local_server() {
@@ -723,6 +560,10 @@ mod tests {
             ["/bin/gage", "--gage-home", "/my gage", "mcp", "serve"]
         );
 
+        assert_eq!(
+            claude_entry(&command),
+            json!({"type": "stdio", "command": "/bin/gage", "args": ["mcp", "serve"]})
+        );
         assert_eq!(
             Agent::Gemini.entry(&command),
             json!({"command": "/bin/gage", "args": ["mcp", "serve"]})
@@ -788,14 +629,23 @@ mod tests {
     }
 
     #[test]
-    fn grok_is_given_the_program_in_place_of_an_address() {
+    fn codex_and_grok_are_given_the_program_in_place_of_an_address() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        fs::write(
-            &path,
-            "model = \"x\"\n\n[mcp_servers.gage]\nurl = \"http://old/mcp\"\nbearer_token_file = \"/t\"\ntimeout = 30\n",
-        )
-        .unwrap();
+        let earlier = [
+            "model = \"x\"",
+            "",
+            "[mcp_servers.gage]",
+            "url = \"http://old/mcp\"",
+            "http_headers_helper = \"gage mcp headers\"",
+            "bearer_token_file = \"/t\"",
+            "timeout = 30",
+            "",
+            "[mcp_servers.other]",
+            "command = \"y\"",
+            "",
+        ];
+        fs::write(&path, earlier.join("\n")).unwrap();
         let command = ["/bin/gage", "mcp", "serve"].map(str::to_string);
         add_to_toml(&path, &command).unwrap();
         let text = fs::read_to_string(&path).unwrap();
@@ -803,47 +653,39 @@ mod tests {
         assert!(text.contains("timeout = 30"), "{text}");
         assert!(text.contains("command = \"/bin/gage\""), "{text}");
         assert!(text.contains("args = [\"mcp\", \"serve\"]"), "{text}");
-        assert!(
-            !text.contains("url") && !text.contains("bearer_token_file"),
-            "{text}"
-        );
-        assert_eq!(
-            toml_entry(Some(&path), "command").as_deref(),
-            Some("/bin/gage")
-        );
+        assert!(text.contains("[mcp_servers.other]"), "{text}");
+        for gone in ["url", "http_headers_helper", "bearer_token_file"] {
+            assert!(!text.contains(gone), "{text}");
+        }
+        let command = toml_entry(Some(&path), "command");
+        assert_eq!(command.as_deref(), Some("/bin/gage"));
+
+        remove_from_config(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("gage"), "{text}");
+        assert!(text.contains("[mcp_servers.other]"), "{text}");
     }
 
     #[test]
-    fn what_an_agent_has_for_gage_is_this_hub_another_or_none() {
-        assert_eq!(
-            over_http(Some("http://h:1/mcp"), "http://h:1/mcp"),
-            Has::This
-        );
-        assert_eq!(
-            over_http(Some("http://old/mcp"), "http://h:1/mcp"),
-            Has::Other("http://old/mcp".to_string())
-        );
-        assert_eq!(over_http(None, "http://h:1/mcp"), Has::No);
+    fn what_an_agent_has_for_gage_is_this_program_another_or_none() {
         assert_eq!(as_program(None), Has::No);
+        // A program that is gone, and one that is not Gage
         assert_eq!(
             as_program(Some("/nowhere/gage")),
             Has::Other("/nowhere/gage".to_string())
         );
-        let this = env::current_exe().unwrap();
-        assert_eq!(as_program(this.to_str()), Has::This);
-        // One that reaches a server by its address is said by that.
+        assert_eq!(
+            as_program(Some("/bin/sh")),
+            Has::Other("/bin/sh".to_string())
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let gage = dir.path().join(env!("CARGO_BIN_NAME"));
+        fs::write(&gage, "").unwrap();
+        assert_eq!(as_program(gage.to_str()), Has::This);
+        // What reaches a server by its address is said by that.
         let entry = json!({"url": "http://old/mcp"});
         assert_eq!(command_of(&entry).as_deref(), Some("http://old/mcp"));
         let entry = json!({"command": ["/bin/gage", "mcp", "serve"]});
         assert_eq!(command_of(&entry).as_deref(), Some("/bin/gage"));
-    }
-
-    #[test]
-    fn codex_runs_a_command_for_headers_from_a_version_on() {
-        assert!(can_run_headers_command("codex-cli 0.178.0"));
-        assert!(can_run_headers_command("codex-cli 0.148.0"));
-        assert!(!can_run_headers_command("codex-cli 0.147.9"));
-        assert!(can_run_headers_command("codex-cli 1.0.0"));
-        assert!(!can_run_headers_command("unknown"));
     }
 }
