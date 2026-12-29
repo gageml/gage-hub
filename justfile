@@ -21,6 +21,15 @@ build-release:
 install-bin: build-release
     install -Dm755 -t "$HOME/.local/bin" target/release/gage
 
+# Built with the local profile (see Cargo.toml), which builds in a few
+# seconds after a change. It is not what is distributed.
+#
+
+# Install a quickly built version to ~/.local/bin
+install-local:
+    cargo build --locked --profile local -p gage-cli
+    install -Dm755 -t "$HOME/.local/bin" target/local/gage
+
 # The docs are the Markdown files in docs, shown with Rspress. A page
 # that is open reloads when its file is saved. Needs Node and pnpm.
 #

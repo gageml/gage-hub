@@ -44,6 +44,23 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
+# A build to install on your own computer and try: `just install-local`. It
+# is optimized as the distributed binary is, but each crate is built in
+# parts at once, and the program is not optimized as a whole when it is
+# linked. It is larger and a little slower, and builds in a few seconds
+# after a change where the distributed one takes half a minute. It is not
+# built incrementally: that was measured to take ten times as long here.
+[profile.local]
+inherits = "release"
+lto = false
+codegen-units = 16
+strip = false
+
+# What says where a panic came from, and not what a debugger needs. Most of
+# the time to link a debug build is writing the rest.
+[profile.dev]
+debug = "line-tables-only"
+
 # zstd is C, and slow when built without optimization.
 [profile.dev.package.zstd-sys]
 opt-level = 3
