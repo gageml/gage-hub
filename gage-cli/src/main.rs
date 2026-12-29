@@ -40,7 +40,8 @@ mod summary;
 mod table;
 
 /// A pre-release build is given its version when it is built: the version
-/// in `Cargo.toml`, then `+pre.` and the commit.
+/// in `Cargo.toml`, then `+pre.` and the commit. A build made with the
+/// justfile has `+dev.` in place of `+pre.`.
 const VERSION: &str = match option_env!("GAGE_DEV_VERSION") {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),

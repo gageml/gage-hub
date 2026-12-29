@@ -1,5 +1,11 @@
 set positional-arguments := true
 
+# A build made here reports a dev version: the version in Cargo.toml,
+# then +dev. and the commit. A build of changes that are not committed
+# ends in .dirty.
+
+export GAGE_DEV_VERSION := `printf '%s+dev.%s%s' "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" "$(git rev-parse --short=7 HEAD)" "$(git diff --quiet HEAD -- || echo .dirty)"`
+
 # Show this help and exit
 help:
     @just -l --unsorted
